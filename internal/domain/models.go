@@ -38,13 +38,38 @@ type Message struct {
 }
 
 type Reminder struct {
-	ID, OwnerID           int64
-	TaskID, LessonID      *int64
-	RemindAt              time.Time
-	Status                string
-	Attempts              int
-	LastAttemptAt, SentAt *time.Time
+	ID, OwnerID             int64
+	TaskID, LessonID        *int64
+	RemindAt                time.Time
+	Status                  string
+	Attempts                int
+	LastAttemptAt, SentAt   *time.Time
+	Kind                    string
+	TargetAt, NextAttemptAt *time.Time
+	ParentID                *int64
 }
+
+type ReminderDelivery struct {
+	Reminder   Reminder
+	Title      string
+	TargetAt   *time.Time
+	LeaseToken string
+	AttemptID  int64
+}
+
+type DeliveryResult struct {
+	Outcome, ErrorCode string
+	RetryAt            *time.Time
+}
+
+// DeliveryError exposes safe categories, never raw Telegram payloads or request URLs.
+type DeliveryError struct {
+	Code       string
+	Permanent  bool
+	RetryAfter time.Duration
+}
+
+func (e *DeliveryError) Error() string { return "reminder delivery: " + e.Code }
 
 type SyncState struct {
 	OwnerID                  int64

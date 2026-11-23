@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 
 	"study-agent/internal/config"
 	"study-agent/internal/domain"
+	"study-agent/internal/schedule"
 	"study-agent/internal/service"
 )
 
@@ -86,6 +88,88 @@ func TestPostgresIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("CalendarRefreshMovesAndCancelsWithoutDuplicates", func(t *testing.T) {
+		owner := newOwner(t)
+		from := time.Now().UTC().Truncate(time.Second)
+		at := from.Add(time.Hour)
+		makeLesson := func(id string, start time.Time) domain.Lesson {
+			return domain.Lesson{SourceID: id, Title: id, StartsAt: start, EndsAt: start.Add(time.Hour)}
+		}
+		items := []domain.Lesson{makeLesson("move", at), makeLesson("remove", at)}
+		for range 2 {
+			if err := s.ReplaceLessons(ctx, owner, "ical", from, items); err != nil {
+				t.Fatal(err)
+			}
+		}
+		list := func() []domain.Lesson {
+			t.Helper()
+			lessons, err := s.FindLessons(ctx, owner, from, from.Add(24*time.Hour), 20, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return lessons
+		}
+		original := list()
+		if len(original) != 2 {
+			t.Fatalf("duplicate or missing lessons: %+v", original)
+		}
+		if err := s.ReconcileReminders(ctx, from, []int64{owner}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ReplaceLessons(ctx, owner, "yaml", from, []domain.Lesson{makeLesson("yaml", at)}); err != nil {
+			t.Fatal(err)
+		}
+		moved := makeLesson("move", at.Add(time.Hour))
+		if err := s.ReplaceLessons(ctx, owner, "ical", from, []domain.Lesson{moved}); err != nil {
+			t.Fatal(err)
+		}
+		lessons := list()
+		if len(lessons) != 2 || lessons[0].Source != "yaml" || lessons[1].ID != original[0].ID || !lessons[1].StartsAt.Equal(moved.StartsAt) {
+			t.Fatalf("wrong refresh results: %+v", lessons)
+		}
+		var pending int
+		if err := s.db.QueryRow(ctx, "SELECT count(*) FROM study_agent.reminders WHERE owner_id=$1 AND status='pending'", owner).Scan(&pending); err != nil || pending != 0 {
+			t.Fatalf("outdated reminder remained pending: %d %v", pending, dbError(err))
+		}
+		if err := s.ReconcileReminders(ctx, from, []int64{owner}); err != nil {
+			t.Fatal(err)
+		}
+		var remindAt time.Time
+		if err := s.db.QueryRow(ctx, "SELECT remind_at FROM study_agent.reminders WHERE lesson_id=$1 AND status='pending'", lessons[1].ID).Scan(&remindAt); err != nil || !remindAt.Equal(moved.StartsAt.Add(-30*time.Minute)) {
+			t.Fatalf("moved reminder was not scheduled correctly: %v", dbError(err))
+		}
+		bad := moved
+		bad.EndsAt = bad.StartsAt
+		if err := s.ReplaceLessons(ctx, owner, "ical", from, []domain.Lesson{makeLesson("new", at), bad}); err == nil {
+			t.Fatal("invalid snapshot was accepted")
+		}
+		if len(list()) != 2 {
+			t.Fatal("partially applied snapshot")
+		}
+		commands := service.NewCommands(s, time.UTC)
+		reply, err := commands.Handle(ctx, service.Request{UserID: owner, Text: "/week"})
+		if err != nil || !strings.Contains(reply.Text, "Занятия") || !strings.Contains(reply.Text, "move") {
+			t.Fatalf("weekly view omitted lessons: %s %v", reply.Text, err)
+		}
+	})
+
+	t.Run("SyncCommandImportsExampleSchedule", func(t *testing.T) {
+		owner := newOwner(t)
+		commands := service.NewCommands(s, cfg.Timezone)
+		syncer := schedule.New(config.Schedule{YAMLPath: "../../../configs/schedule.example.yaml"}, s, cfg.Timezone, []int64{owner}, slog.Default())
+		commands.SetCalendarSync(syncer)
+		for range 2 {
+			reply, err := commands.Handle(ctx, service.Request{UserID: owner, Text: "/sync"})
+			if err != nil || !strings.Contains(reply.Text, "занятий на ближайшие 90 дней") {
+				t.Fatalf("schedule sync command failed: %s %v", reply.Text, err)
+			}
+		}
+		reply, err := commands.Handle(ctx, service.Request{UserID: owner, Text: "/week"})
+		if err != nil || strings.Count(reply.Text, "Базы данных") != 1 {
+			t.Fatalf("example lesson missing or duplicated: %s %v", reply.Text, err)
+		}
+	})
+
 	t.Run("TaskCommandLifecycleWithPostgreSQL", func(t *testing.T) {
 		owner := newOwner(t)
 		zone, _ := time.LoadLocation("Europe/Moscow")
@@ -154,8 +238,8 @@ func TestPostgresIntegration(t *testing.T) {
 			}
 		}
 		var count int
-		if err := s.db.QueryRow(ctx, "SELECT count(*) FROM study_agent.schema_migrations").Scan(&count); err != nil || count != 1 {
-			t.Fatalf("expected one migration, count=%d err=%v", count, dbError(err))
+		if err := s.db.QueryRow(ctx, "SELECT count(*) FROM study_agent.schema_migrations").Scan(&count); err != nil || count != 2 {
+			t.Fatalf("expected two migrations, count=%d err=%v", count, dbError(err))
 		}
 	})
 
@@ -376,9 +460,14 @@ func TestPostgresIntegration(t *testing.T) {
 			t.Fatalf("modified migration accepted: %v", err)
 		}
 		probe := fmt.Sprintf("migration_probe_%d", time.Now().UnixNano())
+		deliverySQL, err := migrations.ReadFile("migrations/002_reminder_delivery.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
 		broken := fstest.MapFS{
-			"migrations/001_initial.sql": &fstest.MapFile{Data: original},
-			"migrations/002_broken.sql":  &fstest.MapFile{Data: []byte("CREATE TABLE study_agent." + probe + " (id bigint); SELECT 1/0;")},
+			"migrations/001_initial.sql":           &fstest.MapFile{Data: original},
+			"migrations/002_reminder_delivery.sql": &fstest.MapFile{Data: deliverySQL},
+			"migrations/003_broken.sql":            &fstest.MapFile{Data: []byte("CREATE TABLE study_agent." + probe + " (id bigint); SELECT 1/0;")},
 		}
 		if err := s.migrate(ctx, broken); err == nil {
 			t.Fatal("broken migration succeeded")

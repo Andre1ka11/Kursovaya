@@ -18,3 +18,12 @@ database:
   user: study_agent
   connect_timeout: 10s
   max_conns: 4
+
+reminders:
+  enabled: true
+  poll_interval: 15s
+  quiet_start: '00:00'
+  quiet_end: '00:00'
+
+schedule:
+  yaml_path: ''

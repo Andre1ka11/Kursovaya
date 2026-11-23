@@ -68,6 +68,12 @@ func parseView(parts []string) (taskView, bool) {
 
 func (c *Commands) callback(ctx context.Context, r Request) (Response, error) {
 	parts := strings.Split(r.CallbackData, ":")
+	if len(parts) == 2 && parts[0] == "snooze" {
+		id, err := strconv.ParseInt(parts[1], 10, 64)
+		if err == nil && id > 0 {
+			return c.snooze(ctx, r.UserID, id)
+		}
+	}
 	if len(parts) == 4 && parts[0] == "list" {
 		if v, ok := parseView(parts[1:]); ok {
 			return c.list(ctx, r.UserID, v)
@@ -128,6 +134,11 @@ func (c *Commands) list(ctx context.Context, owner int64, v taskView) (Response,
 		out.Text += fmt.Sprintf("\n\n%s #%d %s\nСрок: %s", status, task.ID, short(task.Title, 160), c.dueLabel(task))
 		out.Buttons = append(out.Buttons, []Button{{Text: fmt.Sprintf("Открыть #%d", task.ID), Data: taskData("task", task.ID, v)}})
 	}
+	moreLessons, err := c.appendLessons(ctx, &out, owner, f)
+	if err != nil {
+		return Response{}, err
+	}
+	hasNext = hasNext || moreLessons
 	var nav []Button
 	if v.page > 0 {
 		prev := v

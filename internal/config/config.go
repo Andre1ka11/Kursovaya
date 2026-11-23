@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,20 @@ type Config struct {
 	HeartbeatInterval time.Duration
 	Telegram          Telegram
 	Database          Database
+	Reminders         Reminders
+	Schedule          Schedule
+}
+
+type Schedule struct {
+	YAMLPath        string
+	CalendarURL     string `json:"-" yaml:"-"`
+	CalendarOwnerID int64
+}
+
+type Reminders struct {
+	Enabled              bool
+	PollInterval         time.Duration
+	QuietStart, QuietEnd int // Minutes since local midnight; equal values disable quiet hours.
 }
 
 // Telegram keeps the token out of YAML and serialization.
@@ -66,6 +81,15 @@ type fileConfig struct {
 		ConnectTimeout string `yaml:"connect_timeout"`
 		MaxConns       int32  `yaml:"max_conns"`
 	} `yaml:"database"`
+	Reminders struct {
+		Enabled      bool   `yaml:"enabled"`
+		PollInterval string `yaml:"poll_interval"`
+		QuietStart   string `yaml:"quiet_start"`
+		QuietEnd     string `yaml:"quiet_end"`
+	} `yaml:"reminders"`
+	Schedule struct {
+		YAMLPath string `yaml:"yaml_path"`
+	} `yaml:"schedule"`
 }
 
 // Load applies settings in this order: YAML < optional .env < process environment.
@@ -85,6 +109,9 @@ func load(configPath, envPath string, lookup func(string) (string, bool)) (Confi
 	raw.Database.Host, raw.Database.Port = "127.0.0.1", 5432
 	raw.Database.Name, raw.Database.User = "study_agent", "study_agent"
 	raw.Database.ConnectTimeout, raw.Database.MaxConns = "10s", 4
+	raw.Reminders.Enabled = true
+	raw.Reminders.PollInterval = "15s"
+	raw.Reminders.QuietStart, raw.Reminders.QuietEnd = "00:00", "00:00"
 	decoder := yaml.NewDecoder(file)
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&raw); err != nil {
@@ -114,6 +141,9 @@ func load(configPath, envPath string, lookup func(string) (string, bool)) (Confi
 		"AGENT_DATABASE_NAME":            &raw.Database.Name,
 		"AGENT_DATABASE_USER":            &raw.Database.User,
 		"AGENT_DATABASE_CONNECT_TIMEOUT": &raw.Database.ConnectTimeout,
+		"AGENT_REMINDER_POLL_INTERVAL":   &raw.Reminders.PollInterval,
+		"AGENT_QUIET_START":              &raw.Reminders.QuietStart,
+		"AGENT_QUIET_END":                &raw.Reminders.QuietEnd,
 	}
 	for name, target := range settings {
 		if value, ok := lookup(name); ok {
@@ -129,6 +159,15 @@ func load(configPath, envPath string, lookup func(string) (string, bool)) (Confi
 		}
 		v, ok := localEnv[name]
 		return v, ok
+	}
+	if path, ok := value("AGENT_SCHEDULE_FILE"); ok {
+		raw.Schedule.YAMLPath = path
+	}
+	if enabled, ok := value("AGENT_REMINDERS_ENABLED"); ok {
+		raw.Reminders.Enabled, err = strconv.ParseBool(enabled)
+		if err != nil {
+			return Config{}, errors.New("AGENT_REMINDERS_ENABLED must be true or false")
+		}
 	}
 	if enabled, ok := value("AGENT_DATABASE_ENABLED"); ok {
 		raw.Database.Enabled, err = strconv.ParseBool(enabled)
@@ -169,6 +208,13 @@ func load(configPath, envPath string, lookup func(string) (string, bool)) (Confi
 	}
 
 	var cfg Config
+	cfg.Schedule.YAMLPath = strings.TrimSpace(raw.Schedule.YAMLPath)
+	if link, ok := value("AGENT_CALENDAR_ICAL_URL"); ok {
+		cfg.Schedule.CalendarURL = strings.TrimSpace(link)
+	}
+	if err := cfg.Schedule.Validate(); err != nil {
+		return Config{}, err
+	}
 	switch raw.Log.Level {
 	case "debug":
 		cfg.LogLevel = slog.LevelDebug
@@ -208,6 +254,18 @@ func load(configPath, envPath string, lookup func(string) (string, bool)) (Confi
 	if err := cfg.Telegram.Validate(); err != nil {
 		return Config{}, err
 	}
+	if cfg.Schedule.CalendarURL != "" && cfg.Telegram.Enabled {
+		if owner, ok := value("AGENT_CALENDAR_OWNER_ID"); ok {
+			cfg.Schedule.CalendarOwnerID, err = strconv.ParseInt(owner, 10, 64)
+			if err != nil || !slices.Contains(cfg.Telegram.AllowedUserIDs, cfg.Schedule.CalendarOwnerID) {
+				return Config{}, errors.New("AGENT_CALENDAR_OWNER_ID must be one of the allowed Telegram IDs")
+			}
+		} else if len(cfg.Telegram.AllowedUserIDs) == 1 {
+			cfg.Schedule.CalendarOwnerID = cfg.Telegram.AllowedUserIDs[0]
+		} else {
+			return Config{}, errors.New("AGENT_CALENDAR_OWNER_ID is required for an iCal feed with multiple Telegram users")
+		}
+	}
 	if raw.Database.Port < 1 || raw.Database.Port > 65535 {
 		return Config{}, errors.New("database.port must be between 1 and 65535")
 	}
@@ -223,7 +281,31 @@ func load(configPath, envPath string, lookup func(string) (string, bool)) (Confi
 	if err := cfg.Database.Validate(); err != nil {
 		return Config{}, err
 	}
+	cfg.Reminders.Enabled = raw.Reminders.Enabled
+	cfg.Reminders.PollInterval, err = positiveDuration("reminders.poll_interval", raw.Reminders.PollInterval)
+	if err != nil {
+		return Config{}, err
+	}
+	if cfg.Reminders.PollInterval > time.Hour {
+		return Config{}, errors.New("reminders.poll_interval must not exceed 1h")
+	}
+	cfg.Reminders.QuietStart, err = clockMinutes(raw.Reminders.QuietStart)
+	if err != nil {
+		return Config{}, errors.New("reminders.quiet_start must use HH:MM")
+	}
+	cfg.Reminders.QuietEnd, err = clockMinutes(raw.Reminders.QuietEnd)
+	if err != nil {
+		return Config{}, errors.New("reminders.quiet_end must use HH:MM")
+	}
 	return cfg, nil
+}
+
+func clockMinutes(value string) (int, error) {
+	t, err := time.Parse("15:04", value)
+	if err != nil || t.Format("15:04") != value {
+		return 0, errors.New("invalid clock time")
+	}
+	return t.Hour()*60 + t.Minute(), nil
 }
 
 func (d Database) Validate() error {

@@ -1,0 +1,17 @@
+# Понедельник первой (нечётной) учебной недели.
+first_week: '2026-09-07'
+timezone: Europe/Moscow
+lessons:
+  - id: databases
+    weekday: monday
+    week: every
+    start: '18:00'
+    end: '19:30'
+    title: Базы данных
+    location: Аудитория 412
+  - id: programming-lab
+    weekday: wednesday
+    week: odd
+    start: '18:00'
+    end: '21:00'
+    title: Лабораторная по программированию

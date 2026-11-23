@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"time"
 
 	"study-agent/internal/domain"
 )
@@ -64,8 +65,8 @@ func (s *Store) CompleteTask(ctx context.Context, ownerID, id int64) (domain.Tas
 	return scanTask(s.db.QueryRow(ctx, `WITH completed AS (UPDATE study_agent.tasks
 SET status='done', completed_at=COALESCE(completed_at,now()), updated_at=now()
 WHERE owner_id=$1 AND id=$2 RETURNING `+taskColumns+`), canceled AS (
-UPDATE study_agent.reminders SET status='canceled'
-WHERE owner_id=$1 AND task_id IN (SELECT id FROM completed) AND status='pending'
+UPDATE study_agent.reminders SET status='canceled',lease_token=NULL,lease_until=NULL
+WHERE owner_id=$1 AND task_id IN (SELECT id FROM completed) AND status IN ('pending','sending')
 ) SELECT `+taskColumns+` FROM completed`, ownerID, id))
 }
 
@@ -78,4 +79,12 @@ func (s *Store) DeleteTask(ctx context.Context, ownerID, id int64) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *Store) SetTaskDeadline(ctx context.Context, ownerID, id int64, due *time.Time) (domain.Task, error) {
+	return scanTask(s.db.QueryRow(ctx, `WITH changed AS (
+UPDATE study_agent.tasks SET due_at=$3,updated_at=now() WHERE owner_id=$1 AND id=$2 AND status='todo' RETURNING `+taskColumns+`
+), canceled AS (UPDATE study_agent.reminders SET status='canceled',lease_token=NULL,lease_until=NULL
+WHERE owner_id=$1 AND task_id IN (SELECT id FROM changed) AND status IN ('pending','sending'))
+SELECT `+taskColumns+` FROM changed`, ownerID, id, due))
 }

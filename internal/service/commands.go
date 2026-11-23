@@ -31,11 +31,12 @@ type Response struct {
 }
 
 type Commands struct {
-	repo   TaskRepository
-	zone   *time.Location
-	now    func() time.Time
-	mu     sync.Mutex
-	drafts map[int64]draft
+	repo     TaskRepository
+	calendar CalendarSync
+	zone     *time.Location
+	now      func() time.Time
+	mu       sync.Mutex
+	drafts   map[int64]draft
 }
 
 func NewCommands(repo TaskRepository, zone *time.Location) *Commands {
@@ -53,8 +54,9 @@ func (*Commands) Help() string {
 	return "Доступные команды:\n/start — знакомство с помощником\n/help — эта справка\n" +
 		"/add — добавить задачу пошагово\n/cancel — отменить добавление\n" +
 		"/tasks — незавершённые задачи\n/tasks done — выполненные\n/tasks all — все задачи\n" +
-		"/today — сроки на сегодня\n/week — сроки на ближайшие 7 дней\n" +
+		"/today — задачи и занятия на сегодня\n/week — задачи и занятия на ближайшие 7 дней\n/sync — обновить расписание\n" +
 		"/done ID — отметить выполненной\n/delete ID — удалить с подтверждением\n\n" +
+		"/deadline ID ДД.ММ.ГГГГ ЧЧ:ММ — изменить срок; - убирает срок\n\n" +
 		"В списках есть кнопки карточек и перехода между страницами.\n" +
 		"Срок: ДД.ММ.ГГГГ ЧЧ:ММ, ДД.ММ.ГГГГ (до 23:59) или - без срока."
 }
@@ -62,6 +64,12 @@ func (*Commands) Help() string {
 func (c *Commands) Handle(ctx context.Context, r Request) (Response, error) {
 	if r.UserID <= 0 {
 		return Response{}, domain.ErrInvalid
+	}
+	if fields := strings.Fields(r.Text); r.CallbackData == "" && len(fields) > 0 && fields[0] == "/sync" {
+		if len(fields) != 1 {
+			return say("Для обновления расписания отправь /sync без аргументов."), nil
+		}
+		return c.syncCalendar(ctx, r.UserID), nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -93,7 +101,7 @@ func (c *Commands) Handle(ctx context.Context, r Request) (Response, error) {
 		return c.continueDraft(ctx, r.UserID, text)
 	}
 	switch command {
-	case "/add", "/tasks", "/today", "/week", "/done", "/delete":
+	case "/add", "/tasks", "/today", "/week", "/done", "/delete", "/deadline":
 		if c.repo == nil {
 			return say("Задачи временно недоступны."), nil
 		}
@@ -103,6 +111,8 @@ func (c *Commands) Handle(ctx context.Context, r Request) (Response, error) {
 	switch command {
 	case "/add":
 		return c.beginDraft(r.UserID, strings.TrimSpace(strings.TrimPrefix(text, command))), nil
+	case "/deadline":
+		return c.changeDeadline(ctx, r.UserID, fields[1:])
 	case "/tasks", "/today", "/week":
 		v, ok := parseListCommand(fields)
 		if !ok {
@@ -159,4 +169,61 @@ func taskError(err error) (Response, error) {
 		return say("Задача не найдена или недоступна. Обнови список: /tasks"), nil
 	}
 	return Response{}, err
+}
+
+type reminderSnoozer interface {
+	SnoozeReminder(context.Context, int64, int64, time.Time) (domain.Reminder, error)
+}
+type deadlineEditor interface {
+	SetTaskDeadline(context.Context, int64, int64, *time.Time) (domain.Task, error)
+}
+
+func (c *Commands) changeDeadline(ctx context.Context, owner int64, args []string) (Response, error) {
+	if len(args) < 2 || len(args) > 3 {
+		return say("Формат: /deadline ID ДД.ММ.ГГГГ [ЧЧ:ММ] или /deadline ID -"), nil
+	}
+	id, err := strconv.ParseInt(args[0], 10, 64)
+	if err != nil || id <= 0 {
+		return say("ID задачи должен быть положительным целым числом."), nil
+	}
+	due, err := parseDue(strings.Join(args[1:], " "), c.zone)
+	if err != nil {
+		return say("Не удалось распознать срок. Формат: ДД.ММ.ГГГГ [ЧЧ:ММ] или -"), nil
+	}
+	editor, ok := c.repo.(deadlineEditor)
+	if !ok {
+		return say("Изменение срока временно недоступно."), nil
+	}
+	task, err := editor.SetTaskDeadline(ctx, owner, id, due)
+	if err != nil {
+		return taskError(err)
+	}
+	out := c.card(task, defaultView())
+	out.Text = "Срок обновлён. Напоминания будут пересчитаны.\n\n" + out.Text
+	return out, nil
+}
+
+func (c *Commands) snooze(ctx context.Context, owner, id int64) (Response, error) {
+	repo, ok := c.repo.(reminderSnoozer)
+	if !ok {
+		return say("Откладывание напоминаний временно недоступно."), nil
+	}
+	r, err := repo.SnoozeReminder(ctx, owner, id, c.now())
+	if errors.Is(err, domain.ErrNotFound) {
+		return say("Напоминание недоступно: задача завершена, удалена или её срок изменился."), nil
+	}
+	if errors.Is(err, domain.ErrInvalid) {
+		return say("Отложить на час не удалось: напоминание ещё обрабатывается или до срока осталось меньше часа."), nil
+	}
+	if err != nil {
+		return Response{}, err
+	}
+	if r.Status != "pending" && r.Status != "sending" {
+		return say("Это напоминание уже откладывалось. Используй кнопку в последнем уведомлении."), nil
+	}
+	out := say("Напомню " + r.RemindAt.In(c.zone).Format("02.01.2006 в 15:04") + " (" + c.zone.String() + ").")
+	if r.TaskID != nil {
+		out.Buttons = [][]Button{{{Text: "Открыть задачу", Data: taskData("task", *r.TaskID, defaultView())}}}
+	}
+	return out, nil
 }

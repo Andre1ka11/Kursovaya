@@ -69,6 +69,41 @@ func (m *memoryTasks) DeleteTask(ctx context.Context, owner, id int64) error {
 	delete(m.tasks, id)
 	return nil
 }
+
+func (m *memoryTasks) SetTaskDeadline(ctx context.Context, owner, id int64, due *time.Time) (domain.Task, error) {
+	t, err := m.Task(ctx, owner, id)
+	if err != nil {
+		return t, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if t.Status != domain.TaskTodo {
+		return domain.Task{}, domain.ErrNotFound
+	}
+	t.DueAt = due
+	m.tasks[id] = t
+	return t, nil
+}
+
+func TestDeadlineCommandValidatesAndPreservesTask(t *testing.T) {
+	repo := newMemoryTasks()
+	_, _ = repo.CreateTask(context.Background(), domain.Task{OwnerID: 42, Title: "Task"})
+	c := NewCommands(repo, time.UTC)
+	if out := textRequest(t, c, 42, "/deadline 1 25.11.2026 18:00"); !strings.Contains(out.Text, "Срок обновлён") || repo.tasks[1].DueAt == nil || repo.tasks[1].Title != "Task" {
+		t.Fatal("deadline was not updated")
+	}
+	if out := textRequest(t, c, 99, "/deadline 1 -"); !strings.Contains(out.Text, "не найдена") {
+		t.Fatal("foreign deadline changed")
+	}
+	textRequest(t, c, 42, "/deadline 1 31.02.2026")
+	if repo.tasks[1].DueAt == nil {
+		t.Fatal("invalid date removed deadline")
+	}
+	textRequest(t, c, 42, "/deadline 1 -")
+	if repo.tasks[1].DueAt != nil {
+		t.Fatal("deadline was not removed")
+	}
+}
 func (m *memoryTasks) FindTasks(_ context.Context, owner int64, f domain.TaskFilter) ([]domain.Task, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

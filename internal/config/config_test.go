@@ -205,6 +205,45 @@ func environment(values map[string]string) func(string) (string, bool) {
 	}
 }
 
+func TestReminderSettings(t *testing.T) {
+	path := writeFile(t, "agent.yaml", validYAML)
+	cfg, err := load(path, "", environment(map[string]string{"AGENT_QUIET_START": "00:00", "AGENT_QUIET_END": "00:00", "AGENT_REMINDER_POLL_INTERVAL": "2s"}))
+	if err != nil || !cfg.Reminders.Enabled || cfg.Reminders.QuietStart != cfg.Reminders.QuietEnd || cfg.Reminders.PollInterval != 2*time.Second {
+		t.Fatalf("reminder configuration failed: %v", err)
+	}
+	for _, tc := range []struct{ key, value string }{
+		{"AGENT_QUIET_START", "25:00"}, {"AGENT_QUIET_END", "8:00"}, {"AGENT_REMINDER_POLL_INTERVAL", "0s"}, {"AGENT_REMINDER_POLL_INTERVAL", "2h"}, {"AGENT_REMINDERS_ENABLED", "maybe"},
+	} {
+		t.Run(tc.key+tc.value, func(t *testing.T) {
+			if _, err := load(path, "", environment(map[string]string{tc.key: tc.value})); err == nil {
+				t.Fatal("invalid reminder settings accepted")
+			}
+		})
+	}
+}
+
+func TestCalendarOwnerAndSecretValidation(t *testing.T) {
+	path := writeFile(t, "agent.yaml", validYAML)
+	env := map[string]string{
+		"AGENT_TELEGRAM_ENABLED":  "true",
+		"AGENT_BOT_TOKEN":         "123:fake",
+		"AGENT_ALLOWED_USER_IDS":  "42,99",
+		"AGENT_CALENDAR_ICAL_URL": "https://calendar.example/private-feed",
+	}
+	if _, err := load(path, "", environment(env)); err == nil || !strings.Contains(err.Error(), "AGENT_CALENDAR_OWNER_ID") {
+		t.Fatalf("missing owner accepted: %v", err)
+	}
+	env["AGENT_CALENDAR_OWNER_ID"] = "42"
+	cfg, err := load(path, "", environment(env))
+	if err != nil || cfg.Schedule.CalendarOwnerID != 42 {
+		t.Fatalf("invalid owner: %v", err)
+	}
+	env["AGENT_CALENDAR_ICAL_URL"] = "http://calendar.example/private-feed"
+	if _, err := load(path, "", environment(env)); err == nil || strings.Contains(err.Error(), "private-feed") {
+		t.Fatalf("unsafe calendar URL accepted or exposed: %v", err)
+	}
+}
+
 func writeFile(t *testing.T, name, contents string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)

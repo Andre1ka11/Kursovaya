@@ -58,6 +58,7 @@ type fakeAPI struct {
 	updates          []*models.Update
 	failMethod       string
 	failCode         int
+	retryAfter       int
 	webhook          string
 	blockSend        bool
 	sent             chan sentMessage
@@ -86,7 +87,7 @@ func (a *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	method := path.Base(r.URL.Path)
 	if method == a.failMethod {
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error_code": a.failCode, "description": fakeToken + " private error"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error_code": a.failCode, "description": fakeToken + " private error", "parameters": map[string]int{"retry_after": a.retryAfter}})
 		return
 	}
 	var result any

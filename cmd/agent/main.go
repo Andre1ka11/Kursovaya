@@ -12,6 +12,8 @@ import (
 
 	"study-agent/internal/app"
 	"study-agent/internal/config"
+	"study-agent/internal/reminder"
+	"study-agent/internal/schedule"
 	"study-agent/internal/service"
 	"study-agent/internal/storage/postgres"
 	"study-agent/internal/telegram"
@@ -52,7 +54,8 @@ func run() (exitCode int) {
 	logger := slog.New(handler).With("app", "study-agent")
 
 	if *checkConfig {
-		logger.Info("configuration valid", "config", *configPath, "timezone", cfg.Timezone.String(), "telegram_enabled", cfg.Telegram.Enabled, "database_enabled", cfg.Database.Enabled)
+		logger.Info("configuration valid", "config", *configPath, "timezone", cfg.Timezone.String(), "telegram_enabled", cfg.Telegram.Enabled, "database_enabled", cfg.Database.Enabled,
+			"reminders_enabled", cfg.Reminders.Enabled, "quiet_hours_enabled", cfg.Reminders.QuietStart != cfg.Reminders.QuietEnd)
 		return 0
 	}
 
@@ -64,6 +67,7 @@ func run() (exitCode int) {
 		return 1
 	}
 	var tasks service.TaskRepository
+	var reminderStore *postgres.Store
 	if cfg.Database.Enabled {
 		db, err := postgres.Open(ctx, cfg.Database)
 		if err != nil {
@@ -85,6 +89,7 @@ func run() (exitCode int) {
 		}()
 		logger.Info("database connected")
 		tasks = db
+		reminderStore = db
 		if *checkDB {
 			return 0
 		}
@@ -106,12 +111,25 @@ func run() (exitCode int) {
 
 	var workers []app.Worker
 	if cfg.Telegram.Enabled {
-		client, err := telegram.New(cfg.Telegram, service.NewCommands(tasks, cfg.Timezone), logger)
+		commands := service.NewCommands(tasks, cfg.Timezone)
+		if reminderStore != nil && (cfg.Schedule.YAMLPath != "" || cfg.Schedule.CalendarURL != "") {
+			syncer := schedule.New(cfg.Schedule, reminderStore, cfg.Timezone, cfg.Telegram.AllowedUserIDs, logger)
+			commands.SetCalendarSync(syncer)
+			syncer.Refresh(ctx)
+			workers = append(workers, syncer)
+		}
+		if ctx.Err() != nil {
+			return 0
+		}
+		client, err := telegram.New(cfg.Telegram, commands, logger)
 		if err != nil {
 			logger.Error("cannot initialize Telegram bot", "error", err)
 			return 1
 		}
 		workers = append(workers, client)
+		if cfg.Reminders.Enabled && reminderStore != nil {
+			workers = append(workers, reminder.New(reminderStore, client, cfg.Reminders, cfg.Timezone, cfg.Telegram.AllowedUserIDs, logger))
+		}
 	}
 	if err := app.New(cfg, logger, workers...).Run(ctx); err != nil {
 		logger.Error("agent failed", "error", err)

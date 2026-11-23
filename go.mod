@@ -3,9 +3,11 @@ module study-agent
 go 1.27.1
 
 require (
+	github.com/arran4/golang-ical v0.3.8
 	github.com/go-telegram/bot v1.29.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/joho/godotenv v1.5.1
+	github.com/teambition/rrule-go v1.8.2
 	go.yaml.in/yaml/v3 v3.0.6
 )
 

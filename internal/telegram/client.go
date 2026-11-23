@@ -31,6 +31,7 @@ type Client struct {
 	allowed  map[int64]bool
 	username string
 	fatal    chan error
+	ready    chan struct{}
 }
 
 func New(cfg config.Telegram, commands CommandService, logger *slog.Logger) (*Client, error) {
@@ -45,7 +46,7 @@ func newClient(cfg config.Telegram, commands CommandService, logger *slog.Logger
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	c := &Client{commands: commands, logger: logger, allowed: make(map[int64]bool), fatal: make(chan error, 1)}
+	c := &Client{commands: commands, logger: logger, allowed: make(map[int64]bool), fatal: make(chan error, 1), ready: make(chan struct{})}
 	for _, id := range cfg.AllowedUserIDs {
 		c.allowed[id] = true
 	}
@@ -90,15 +91,18 @@ func (c *Client) Run(ctx context.Context) error {
 		{Command: "add", Description: "Добавить задачу"},
 		{Command: "cancel", Description: "Отменить добавление"},
 		{Command: "tasks", Description: "Список задач"},
-		{Command: "today", Description: "Задачи на сегодня"},
-		{Command: "week", Description: "Задачи на ближайшие 7 дней"},
+		{Command: "today", Description: "Задачи и занятия на сегодня"},
+		{Command: "week", Description: "Задачи и занятия на ближайшие 7 дней"},
+		{Command: "sync", Description: "Обновить расписание"},
 		{Command: "done", Description: "Завершить задачу по ID"},
 		{Command: "delete", Description: "Удалить задачу по ID"},
+		{Command: "deadline", Description: "Изменить срок задачи"},
 	}})
 	if err != nil {
 		return startupError(ctx, "setMyCommands", err)
 	}
 	finishInit()
+	close(c.ready)
 
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -210,7 +214,7 @@ func logAction(r service.Request) string {
 	if r.CallbackData != "" {
 		action, _, _ := strings.Cut(r.CallbackData, ":")
 		switch action {
-		case "list", "task", "done", "delete", "confirm":
+		case "list", "task", "done", "delete", "confirm", "snooze":
 			return "button_" + action
 		}
 		return "button_unknown"
@@ -220,7 +224,7 @@ func logAction(r service.Request) string {
 		return "attachment_or_empty"
 	}
 	switch fields[0] {
-	case "/start", "/help", "/add", "/cancel", "/tasks", "/today", "/week", "/done", "/delete":
+	case "/start", "/help", "/add", "/cancel", "/tasks", "/today", "/week", "/done", "/delete", "/deadline", "/sync":
 		return fields[0]
 	}
 	if strings.HasPrefix(fields[0], "/") {
