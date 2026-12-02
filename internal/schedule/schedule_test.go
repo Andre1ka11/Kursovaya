@@ -3,8 +3,6 @@ package schedule
 import (
 	"context"
 	"fmt"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +10,7 @@ import (
 	"time"
 
 	"study-agent/internal/domain"
+	"study-agent/internal/usecase"
 )
 
 func TestYAMLWeekParityAcrossYearAndTimezone(t *testing.T) {
@@ -121,9 +120,14 @@ END:VCALENDAR`
 
 func TestPrivateCalendarIsNotReadForOtherUsers(t *testing.T) {
 	repo := &snapshotSpy{}
-	s := &Syncer{store: repo, zone: time.UTC, gate: make(chan struct{}, 1),
-		sources: []source{{name: "ical", ownerID: 42, load: func(context.Context, time.Time, time.Time) ([]domain.Lesson, error) { return nil, nil }}}}
-	if len(s.Sync(context.Background(), 99)) != 0 || len(repo.sources) != 0 {
+	loads := 0
+	s := usecase.NewSchedule(repo, []usecase.ScheduleSource{{
+		Name: "ical", OwnerID: 42, Load: func(context.Context, time.Time, time.Time) ([]domain.Lesson, error) {
+			loads++
+			return nil, nil
+		},
+	}}, time.UTC)
+	if len(s.Sync(context.Background(), 99)) != 0 || len(repo.sources) != 0 || loads != 0 {
 		t.Fatal("another user accessed the private calendar")
 	}
 	if len(s.Sync(context.Background(), 42)) != 1 || len(repo.sources) != 1 {
@@ -140,13 +144,12 @@ func (r *snapshotSpy) ReplaceLessons(_ context.Context, _ int64, source string, 
 
 func TestSyncPreservesFailedSourceAndUpdatesOtherSource(t *testing.T) {
 	repo := &snapshotSpy{}
-	s := &Syncer{store: repo, zone: time.UTC, gate: make(chan struct{}, 1), logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		sources: []source{
-			{name: "ical", load: func(ctx context.Context, from, before time.Time) ([]domain.Lesson, error) {
-				return parseICS(ctx, []byte("BEGIN:VCALENDAR\nBEGIN:VEVENT\n"), time.UTC, from, before)
-			}},
-			{name: "yaml", load: func(context.Context, time.Time, time.Time) ([]domain.Lesson, error) { return nil, nil }},
-		}}
+	s := usecase.NewSchedule(repo, []usecase.ScheduleSource{
+		{Name: "ical", Load: func(ctx context.Context, from, before time.Time) ([]domain.Lesson, error) {
+			return parseICS(ctx, []byte("BEGIN:VCALENDAR\nBEGIN:VEVENT\n"), time.UTC, from, before)
+		}},
+		{Name: "yaml", Load: func(context.Context, time.Time, time.Time) ([]domain.Lesson, error) { return nil, nil }},
+	}, time.UTC)
 	results := s.Sync(context.Background(), 42)
 	if len(results) != 2 || results[0].Err == nil || results[1].Err != nil || strings.Join(repo.sources, ",") != "yaml" {
 		t.Fatalf("failed import overwrote saved calendar or blocked other source: %+v %+v", results, repo.sources)

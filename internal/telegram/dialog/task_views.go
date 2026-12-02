@@ -1,4 +1,4 @@
-package service
+package dialog
 
 import (
 	"context"
@@ -114,10 +114,11 @@ func (c *Commands) list(ctx context.Context, owner int64, v taskView) (Response,
 		f.DueFrom = &from
 		f.DueBefore = &before
 	}
-	tasks, err := c.repo.FindTasks(ctx, owner, f)
+	agenda, err := c.tasks.Agenda(ctx, owner, f)
 	if err != nil {
 		return Response{}, err
 	}
+	tasks := agenda.Tasks
 	hasNext := len(tasks) > pageSize
 	if hasNext {
 		tasks = tasks[:pageSize]
@@ -134,11 +135,10 @@ func (c *Commands) list(ctx context.Context, owner int64, v taskView) (Response,
 		out.Text += fmt.Sprintf("\n\n%s #%d %s\nСрок: %s", status, task.ID, short(task.Title, 160), c.dueLabel(task))
 		out.Buttons = append(out.Buttons, []Button{{Text: fmt.Sprintf("Открыть #%d", task.ID), Data: taskData("task", task.ID, v)}})
 	}
-	moreLessons, err := c.appendLessons(ctx, &out, owner, f)
-	if err != nil {
-		return Response{}, err
+	if agenda.IncludesLessons {
+		moreLessons := c.appendLessons(&out, agenda.Lessons)
+		hasNext = hasNext || moreLessons
 	}
-	hasNext = hasNext || moreLessons
 	var nav []Button
 	if v.page > 0 {
 		prev := v

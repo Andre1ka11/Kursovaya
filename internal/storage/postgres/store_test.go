@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -17,7 +16,8 @@ import (
 	"study-agent/internal/config"
 	"study-agent/internal/domain"
 	"study-agent/internal/schedule"
-	"study-agent/internal/service"
+	"study-agent/internal/telegram/dialog"
+	"study-agent/internal/usecase"
 )
 
 func TestErrorsHideSecrets(t *testing.T) {
@@ -146,8 +146,8 @@ func TestPostgresIntegration(t *testing.T) {
 		if len(list()) != 2 {
 			t.Fatal("partially applied snapshot")
 		}
-		commands := service.NewCommands(s, time.UTC)
-		reply, err := commands.Handle(ctx, service.Request{UserID: owner, Text: "/week"})
+		commands := dialog.NewCommands(usecase.NewTasks(s, s, s), nil, time.UTC)
+		reply, err := commands.Handle(ctx, dialog.Request{UserID: owner, Text: "/week"})
 		if err != nil || !strings.Contains(reply.Text, "Занятия") || !strings.Contains(reply.Text, "move") {
 			t.Fatalf("weekly view omitted lessons: %s %v", reply.Text, err)
 		}
@@ -155,16 +155,16 @@ func TestPostgresIntegration(t *testing.T) {
 
 	t.Run("SyncCommandImportsExampleSchedule", func(t *testing.T) {
 		owner := newOwner(t)
-		commands := service.NewCommands(s, cfg.Timezone)
-		syncer := schedule.New(config.Schedule{YAMLPath: "../../../configs/schedule.example.yaml"}, s, cfg.Timezone, []int64{owner}, slog.Default())
-		commands.SetCalendarSync(syncer)
+		sources := schedule.NewSources(config.Schedule{YAMLPath: "../../../configs/schedule.example.yaml"}, cfg.Timezone)
+		syncer := usecase.NewSchedule(s, sources, cfg.Timezone)
+		commands := dialog.NewCommands(usecase.NewTasks(s, s, s), syncer, cfg.Timezone)
 		for range 2 {
-			reply, err := commands.Handle(ctx, service.Request{UserID: owner, Text: "/sync"})
+			reply, err := commands.Handle(ctx, dialog.Request{UserID: owner, Text: "/sync"})
 			if err != nil || !strings.Contains(reply.Text, "занятий на ближайшие 90 дней") {
 				t.Fatalf("schedule sync command failed: %s %v", reply.Text, err)
 			}
 		}
-		reply, err := commands.Handle(ctx, service.Request{UserID: owner, Text: "/week"})
+		reply, err := commands.Handle(ctx, dialog.Request{UserID: owner, Text: "/week"})
 		if err != nil || strings.Count(reply.Text, "Базы данных") != 1 {
 			t.Fatalf("example lesson missing or duplicated: %s %v", reply.Text, err)
 		}
@@ -173,17 +173,17 @@ func TestPostgresIntegration(t *testing.T) {
 	t.Run("TaskCommandLifecycleWithPostgreSQL", func(t *testing.T) {
 		owner := newOwner(t)
 		zone, _ := time.LoadLocation("Europe/Moscow")
-		commands := service.NewCommands(s, zone)
+		commands := dialog.NewCommands(usecase.NewTasks(s, s, s), nil, zone)
 		due := time.Now().In(zone).Format("02.01.2006") + " 18:00"
-		handle := func(text, data string) service.Response {
+		handle := func(text, data string) dialog.Response {
 			t.Helper()
-			out, err := commands.Handle(ctx, service.Request{UserID: owner, Text: text, CallbackData: data})
+			out, err := commands.Handle(ctx, dialog.Request{UserID: owner, Text: text, CallbackData: data})
 			if err != nil {
 				t.Fatal(err)
 			}
 			return out
 		}
-		var card service.Response
+		var card dialog.Response
 		for _, text := range []string{"/add", "Проверка этапа 4", "Базы данных", due, "Проверить полный цикл"} {
 			card = handle(text, "")
 		}
@@ -197,7 +197,7 @@ func TestPostgresIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		// A new service has no dialog state; the saved task must still be visible.
-		commands = service.NewCommands(s, zone)
+		commands = dialog.NewCommands(usecase.NewTasks(s, s, s), nil, zone)
 		for _, text := range []string{"/tasks", "/today", "/week"} {
 			if out := handle(text, ""); !strings.Contains(out.Text, "Проверка этапа 4") {
 				t.Fatalf("saved task missing from %s", text)

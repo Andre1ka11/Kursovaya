@@ -8,13 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"study-agent/internal/service"
+	"study-agent/internal/telegram/dialog"
 )
 
 func TestCommandLogsTraceRepliesWithoutPrivateText(t *testing.T) {
 	api := &fakeAPI{}
 	var logs bytes.Buffer
-	c := testClient(t, api, service.NewCommands(nil, time.UTC), &logs)
+	c := testClient(t, api, dialog.NewCommands(nil, nil, time.UTC), &logs)
 	for i, text := range []string{"/help", "/add PRIVATE_TITLE", "PRIVATE_DESCRIPTION", "/PRIVATE_SECRET"} {
 		c.handle(context.Background(), c.bot, update(int64(i+1), 42, text))
 	}
@@ -43,8 +43,8 @@ func TestFailedSendIsLoggedWithOperationWithoutSuccess(t *testing.T) {
 
 type failingCommands struct{}
 
-func (failingCommands) Handle(context.Context, service.Request) (service.Response, error) {
-	return service.Response{}, errors.New("PRIVATE_STORAGE_ERROR")
+func (failingCommands) Handle(context.Context, dialog.Request) (dialog.Response, error) {
+	return dialog.Response{}, errors.New("PRIVATE_STORAGE_ERROR")
 }
 
 func TestServiceFailureIsDistinctFromDeliveryFailure(t *testing.T) {

@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"study-agent/internal/config"
 	"study-agent/internal/domain"
 )
 
@@ -107,7 +106,7 @@ func (s *blockingSender) SendReminder(ctx context.Context, _ domain.ReminderDeli
 func TestShutdownCancelsDeliveryAndPersistsInterruptedAttempt(t *testing.T) {
 	q := &queueRepo{active: true, deliveries: []domain.ReminderDelivery{{Reminder: domain.Reminder{ID: 1, OwnerID: 42, Attempts: 1}}}}
 	s := &blockingSender{started: make(chan struct{})}
-	w := New(q, s, config.Reminders{PollInterval: time.Hour}, time.UTC, []int64{42}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	w := New(q, s, Options{PollInterval: time.Hour}, time.UTC, []int64{42}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
@@ -148,7 +147,7 @@ func TestTickSuppressesQuietHoursAndCanceledWork(t *testing.T) {
 	now := time.Date(2026, 11, 18, 23, 30, 0, 0, time.UTC)
 	q := &queueRepo{active: true, deliveries: []domain.ReminderDelivery{{Reminder: domain.Reminder{ID: 1, OwnerID: 42, Attempts: 1}}}}
 	s := &fakeSender{}
-	w := New(q, s, config.Reminders{PollInterval: time.Second, QuietStart: 23 * 60, QuietEnd: 8 * 60}, time.UTC, []int64{42}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	w := New(q, s, Options{PollInterval: time.Second, QuietStart: 23 * 60, QuietEnd: 8 * 60}, time.UTC, []int64{42}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	w.now = func() time.Time { return now }
 	if err := w.Tick(context.Background()); err != nil {
 		t.Fatal(err)

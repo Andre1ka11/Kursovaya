@@ -1,4 +1,4 @@
-package service
+package dialog
 
 import (
 	"context"
@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"study-agent/internal/domain"
+	"study-agent/internal/usecase"
 )
 
 const draftTTL = 20 * time.Minute
@@ -40,7 +41,7 @@ func (c *Commands) beginDraft(owner int64, title string) Response {
 	}
 	d := draft{task: domain.Task{OwnerID: owner}, updated: c.now()}
 	if title != "" {
-		if utf8.RuneCountInString(title) > 200 {
+		if utf8.RuneCountInString(title) > usecase.MaxTaskTitle {
 			return say("Название слишком длинное: максимум 200 символов. Повтори /add.")
 		}
 		d.task.Title = title
@@ -63,12 +64,12 @@ func (c *Commands) continueDraft(ctx context.Context, owner int64, text string) 
 	}
 	switch d.step {
 	case 0:
-		if utf8.RuneCountInString(text) > 200 {
+		if utf8.RuneCountInString(text) > usecase.MaxTaskTitle {
 			return say("Название слишком длинное: максимум 200 символов."), nil
 		}
 		d.task.Title = text
 	case 1:
-		if utf8.RuneCountInString(text) > 100 {
+		if utf8.RuneCountInString(text) > usecase.MaxTaskSubject {
 			return say("Предмет слишком длинный: максимум 100 символов."), nil
 		}
 		if text != "-" {
@@ -81,14 +82,14 @@ func (c *Commands) continueDraft(ctx context.Context, owner int64, text string) 
 		}
 		d.task.DueAt = due
 	case 3:
-		if utf8.RuneCountInString(text) > 2000 {
+		if utf8.RuneCountInString(text) > usecase.MaxTaskDescription {
 			return say("Описание слишком длинное: максимум 2000 символов."), nil
 		}
 		if text != "-" {
 			d.task.Description = text
 		}
 		// Keep the draft until the insert succeeds; a failed request can be retried.
-		task, err := c.repo.CreateTask(ctx, d.task)
+		task, err := c.tasks.Create(ctx, d.task)
 		if err != nil {
 			return Response{}, err
 		}

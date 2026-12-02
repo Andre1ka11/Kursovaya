@@ -1,4 +1,4 @@
-package service
+package dialog
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 	"unicode/utf16"
 
 	"study-agent/internal/domain"
+	"study-agent/internal/usecase"
 )
 
 type memoryTasks struct {
@@ -88,7 +89,7 @@ func (m *memoryTasks) SetTaskDeadline(ctx context.Context, owner, id int64, due 
 func TestDeadlineCommandValidatesAndPreservesTask(t *testing.T) {
 	repo := newMemoryTasks()
 	_, _ = repo.CreateTask(context.Background(), domain.Task{OwnerID: 42, Title: "Task"})
-	c := NewCommands(repo, time.UTC)
+	c := NewCommands(usecase.NewTasks(repo, nil, nil), nil, time.UTC)
 	if out := textRequest(t, c, 42, "/deadline 1 25.11.2026 18:00"); !strings.Contains(out.Text, "Срок обновлён") || repo.tasks[1].DueAt == nil || repo.tasks[1].Title != "Task" {
 		t.Fatal("deadline was not updated")
 	}
@@ -152,7 +153,7 @@ func buttonRequest(t *testing.T, c *Commands, owner int64, data string) Response
 func TestAddDialogValidationAndRetry(t *testing.T) {
 	repo := newMemoryTasks()
 	zone, _ := time.LoadLocation("Europe/Moscow")
-	c := NewCommands(repo, zone)
+	c := NewCommands(usecase.NewTasks(repo, nil, nil), nil, zone)
 	textRequest(t, c, 42, "/add")
 	if out := textRequest(t, c, 42, strings.Repeat("я", 201)); !strings.Contains(out.Text, "слишком") {
 		t.Fatal("oversized title accepted")
@@ -188,7 +189,7 @@ func TestAddDialogValidationAndRetry(t *testing.T) {
 
 func TestCancelExpiryAndOptionalFields(t *testing.T) {
 	repo := newMemoryTasks()
-	c := NewCommands(repo, time.UTC)
+	c := NewCommands(usecase.NewTasks(repo, nil, nil), nil, time.UTC)
 	textRequest(t, c, 42, "/add")
 	textRequest(t, c, 42, "/cancel")
 	textRequest(t, c, 42, "Задача")
@@ -217,7 +218,7 @@ func TestCancelExpiryAndOptionalFields(t *testing.T) {
 
 func TestListNavigationCompletionAndDeletion(t *testing.T) {
 	repo := newMemoryTasks()
-	c := NewCommands(repo, time.UTC)
+	c := NewCommands(usecase.NewTasks(repo, nil, nil), nil, time.UTC)
 	for i := 1; i <= 6; i++ {
 		_, _ = repo.CreateTask(context.Background(), domain.Task{OwnerID: 42, Title: fmt.Sprintf("Task %d", i)})
 	}
@@ -259,7 +260,7 @@ func TestListNavigationCompletionAndDeletion(t *testing.T) {
 
 func TestOwnerChecksAndInvalidArguments(t *testing.T) {
 	repo := newMemoryTasks()
-	c := NewCommands(repo, time.UTC)
+	c := NewCommands(usecase.NewTasks(repo, nil, nil), nil, time.UTC)
 	_, _ = repo.CreateTask(context.Background(), domain.Task{OwnerID: 99, Title: "PRIVATE"})
 	for _, text := range []string{"/done 1", "/delete 1", "/done -1", "/done abc", "/done", "/delete 1 extra", "/tasks 0", "/tasks -2", "/tasks done abc", "/today done", "/week 1000001"} {
 		out := textRequest(t, c, 42, text)
@@ -281,7 +282,7 @@ func TestOwnerChecksAndInvalidArguments(t *testing.T) {
 func TestTodayAndWeekUseLocalMidnight(t *testing.T) {
 	repo := newMemoryTasks()
 	zone, _ := time.LoadLocation("Europe/Moscow")
-	c := NewCommands(repo, zone)
+	c := NewCommands(usecase.NewTasks(repo, nil, nil), nil, zone)
 	c.now = func() time.Time { return time.Date(2026, 11, 18, 22, 30, 0, 0, time.UTC) }
 	for _, tc := range []struct {
 		command string
@@ -301,7 +302,7 @@ func TestTodayAndWeekUseLocalMidnight(t *testing.T) {
 }
 
 func TestCardFitsTelegramAndCallbacksFit64Bytes(t *testing.T) {
-	c := NewCommands(nil, time.UTC)
+	c := NewCommands(nil, nil, time.UTC)
 	out := c.card(domain.Task{ID: 9223372036854775807, Title: strings.Repeat("🧑", 200), Subject: strings.Repeat("🧑", 100), Description: strings.Repeat("🧑", 2000)}, taskView{kind: "tasks", mode: "todo", page: 999999})
 	if len(utf16.Encode([]rune(out.Text))) > 4096 {
 		t.Fatal("card exceeds Telegram message limit")
@@ -317,7 +318,7 @@ func TestCardFitsTelegramAndCallbacksFit64Bytes(t *testing.T) {
 
 func TestConcurrentFinalRepliesCreateOneTask(t *testing.T) {
 	repo := newMemoryTasks()
-	c := NewCommands(repo, time.UTC)
+	c := NewCommands(usecase.NewTasks(repo, nil, nil), nil, time.UTC)
 	for _, text := range []string{"/add One", "-", "-"} {
 		textRequest(t, c, 42, text)
 	}

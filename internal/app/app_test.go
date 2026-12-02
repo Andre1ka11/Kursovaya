@@ -8,14 +8,12 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"study-agent/internal/config"
 )
 
 func TestRunStopsBackgroundWorkOnCancellation(t *testing.T) {
 	var output bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&output, nil))
-	agent := New(config.Config{
+	agent := New(Options{
 		Timezone:          time.UTC,
 		ShutdownTimeout:   time.Second,
 		HeartbeatInterval: time.Hour,
@@ -65,8 +63,8 @@ type workerFunc func(context.Context) error
 
 func (w workerFunc) Run(ctx context.Context) error { return w(ctx) }
 
-func testConfig() config.Config {
-	return config.Config{Timezone: time.UTC, ShutdownTimeout: time.Second, HeartbeatInterval: time.Hour}
+func testConfig() Options {
+	return Options{Timezone: time.UTC, ShutdownTimeout: time.Second, HeartbeatInterval: time.Hour}
 }
 
 func TestWorkerFailureStopsOtherWorkers(t *testing.T) {

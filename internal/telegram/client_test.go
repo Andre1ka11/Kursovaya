@@ -20,7 +20,7 @@ import (
 	"github.com/go-telegram/bot/models"
 
 	"study-agent/internal/config"
-	"study-agent/internal/service"
+	"study-agent/internal/telegram/dialog"
 )
 
 const fakeToken = "123:fake-token"
@@ -30,20 +30,20 @@ type testCommands struct{ start, help atomic.Int32 }
 func (c *testCommands) Start() string { c.start.Add(1); return "start-response" }
 func (c *testCommands) Help() string  { c.help.Add(1); return "help-response" }
 
-func (c *testCommands) Handle(_ context.Context, r service.Request) (service.Response, error) {
+func (c *testCommands) Handle(_ context.Context, r dialog.Request) (dialog.Response, error) {
 	switch r.Text {
 	case "/start":
-		return service.Response{Text: c.Start()}, nil
+		return dialog.Response{Text: c.Start()}, nil
 	case "/help":
-		return service.Response{Text: c.Help()}, nil
+		return dialog.Response{Text: c.Help()}, nil
 	case "":
 		if r.CallbackData != "" {
 			c.help.Add(1)
-			return service.Response{Text: "callback-response", Buttons: [][]service.Button{{{Text: "К списку", Data: "list:tasks:todo:0"}}}}, nil
+			return dialog.Response{Text: "callback-response", Buttons: [][]dialog.Button{{{Text: "К списку", Data: "list:tasks:todo:0"}}}}, nil
 		}
-		return service.Response{Text: "Отправь /help"}, nil
+		return dialog.Response{Text: "Отправь /help"}, nil
 	default:
-		return service.Response{Text: "Неизвестная команда"}, nil
+		return dialog.Response{Text: "Неизвестная команда"}, nil
 	}
 }
 
@@ -310,7 +310,7 @@ func TestCallbacksAreAuthorizedAcknowledgedAndEditCards(t *testing.T) {
 func TestHelpAndDisabledStorageThroughTelegramAPI(t *testing.T) {
 	// A nil repository still allows /help and demonstrates the real service transport.
 	api := &fakeAPI{updates: []*models.Update{update(1, 42, "/help"), update(2, 42, "/help@study_agent_bot"), update(3, 42, "/add")}}
-	c := testClient(t, api, service.NewCommands(nil, time.UTC), io.Discard)
+	c := testClient(t, api, dialog.NewCommands(nil, nil, time.UTC), io.Discard)
 	cancel, done := startClient(t, c)
 	for i := 0; i < 3; i++ {
 		select {

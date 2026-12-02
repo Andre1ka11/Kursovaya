@@ -7,12 +7,16 @@ import (
 	"log/slog"
 	"sync"
 	"time"
-
-	"study-agent/internal/config"
 )
 
+type Options struct {
+	Timezone          *time.Location
+	ShutdownTimeout   time.Duration
+	HeartbeatInterval time.Duration
+}
+
 type App struct {
-	config  config.Config
+	options Options
 	logger  *slog.Logger
 	workers []Worker
 }
@@ -22,8 +26,8 @@ type Worker interface {
 	Run(context.Context) error
 }
 
-func New(cfg config.Config, logger *slog.Logger, workers ...Worker) *App {
-	return &App{config: cfg, logger: logger, workers: workers}
+func New(options Options, logger *slog.Logger, workers ...Worker) *App {
+	return &App{options: options, logger: logger, workers: workers}
 }
 
 // Run blocks until shutdown is requested, then waits for background workers.
@@ -52,7 +56,7 @@ func (a *App) Run(shutdownRequested context.Context) error {
 		}()
 	}
 
-	a.logger.Info("agent started", "timezone", a.config.Timezone.String())
+	a.logger.Info("agent started", "timezone", a.options.Timezone.String())
 	var runErr error
 	select {
 	case <-shutdownRequested.Done():
@@ -69,7 +73,7 @@ func (a *App) Run(shutdownRequested context.Context) error {
 	}()
 
 	// An already-cancelled signal context cannot provide time to finish shutdown.
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), a.config.ShutdownTimeout)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), a.options.ShutdownTimeout)
 	defer cancel()
 	if err := waitForWorkers(shutdownCtx, done); err != nil {
 		return fmt.Errorf("graceful shutdown: %w", err)
@@ -79,7 +83,7 @@ func (a *App) Run(shutdownRequested context.Context) error {
 }
 
 func (a *App) heartbeat(ctx context.Context) {
-	ticker := time.NewTicker(a.config.HeartbeatInterval)
+	ticker := time.NewTicker(a.options.HeartbeatInterval)
 	defer ticker.Stop()
 	for {
 		select {

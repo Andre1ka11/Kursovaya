@@ -15,7 +15,8 @@ import (
 	"study-agent/internal/config"
 	"study-agent/internal/domain"
 	"study-agent/internal/reminder"
-	"study-agent/internal/service"
+	"study-agent/internal/telegram/dialog"
+	"study-agent/internal/usecase"
 )
 
 type countingSender struct {
@@ -268,7 +269,7 @@ func TestReminderIntegration(t *testing.T) {
 		owner := fixture(t)
 		task := makeTask(t, owner, time.Now().Add(2*time.Hour))
 		sender := &countingSender{}
-		worker := reminder.New(s, sender, config.Reminders{PollInterval: time.Second}, time.UTC, []int64{owner}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		worker := reminder.New(s, sender, reminder.Options{PollInterval: time.Second}, time.UTC, []int64{owner}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		if err := worker.Tick(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -282,8 +283,8 @@ func TestReminderIntegration(t *testing.T) {
 		if err := s.db.QueryRow(ctx, "SELECT id FROM study_agent.reminders WHERE task_id=$1 AND status='sent'", task.ID).Scan(&id); err != nil {
 			t.Fatal(dbError(err))
 		}
-		commands := service.NewCommands(s, time.UTC)
-		response, err := commands.Handle(ctx, service.Request{UserID: owner, CallbackData: fmt.Sprintf("snooze:%d", id)})
+		commands := dialog.NewCommands(usecase.NewTasks(s, s, s), nil, time.UTC)
+		response, err := commands.Handle(ctx, dialog.Request{UserID: owner, CallbackData: fmt.Sprintf("snooze:%d", id)})
 		if err != nil || !strings.Contains(response.Text, "Напомню") {
 			t.Fatalf("snooze command failed: %v", err)
 		}

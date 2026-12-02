@@ -14,9 +14,10 @@ import (
 	"study-agent/internal/config"
 	"study-agent/internal/reminder"
 	"study-agent/internal/schedule"
-	"study-agent/internal/service"
 	"study-agent/internal/storage/postgres"
 	"study-agent/internal/telegram"
+	"study-agent/internal/telegram/dialog"
+	"study-agent/internal/usecase"
 )
 
 func main() {
@@ -66,8 +67,7 @@ func run() (exitCode int) {
 		logger.Error("database is disabled; set AGENT_DATABASE_ENABLED=true")
 		return 1
 	}
-	var tasks service.TaskRepository
-	var reminderStore *postgres.Store
+	var store *postgres.Store
 	if cfg.Database.Enabled {
 		db, err := postgres.Open(ctx, cfg.Database)
 		if err != nil {
@@ -88,8 +88,7 @@ func run() (exitCode int) {
 			}
 		}()
 		logger.Info("database connected")
-		tasks = db
-		reminderStore = db
+		store = db
 		if *checkDB {
 			return 0
 		}
@@ -111,13 +110,20 @@ func run() (exitCode int) {
 
 	var workers []app.Worker
 	if cfg.Telegram.Enabled {
-		commands := service.NewCommands(tasks, cfg.Timezone)
-		if reminderStore != nil && (cfg.Schedule.YAMLPath != "" || cfg.Schedule.CalendarURL != "") {
-			syncer := schedule.New(cfg.Schedule, reminderStore, cfg.Timezone, cfg.Telegram.AllowedUserIDs, logger)
-			commands.SetCalendarSync(syncer)
-			syncer.Refresh(ctx)
-			workers = append(workers, syncer)
+		var tasks *usecase.Tasks
+		var calendar dialog.CalendarSync
+		if store != nil {
+			tasks = usecase.NewTasks(store, store, store)
+			sources := schedule.NewSources(cfg.Schedule, cfg.Timezone)
+			if len(sources) > 0 {
+				syncer := usecase.NewSchedule(store, sources, cfg.Timezone)
+				calendar = syncer
+				worker := schedule.NewWorker(syncer, cfg.Telegram.AllowedUserIDs, logger)
+				worker.Refresh(ctx)
+				workers = append(workers, worker)
+			}
 		}
+		commands := dialog.NewCommands(tasks, calendar, cfg.Timezone)
 		if ctx.Err() != nil {
 			return 0
 		}
@@ -127,11 +133,21 @@ func run() (exitCode int) {
 			return 1
 		}
 		workers = append(workers, client)
-		if cfg.Reminders.Enabled && reminderStore != nil {
-			workers = append(workers, reminder.New(reminderStore, client, cfg.Reminders, cfg.Timezone, cfg.Telegram.AllowedUserIDs, logger))
+		if cfg.Reminders.Enabled && store != nil {
+			options := reminder.Options{
+				PollInterval: cfg.Reminders.PollInterval,
+				QuietStart:   cfg.Reminders.QuietStart,
+				QuietEnd:     cfg.Reminders.QuietEnd,
+			}
+			workers = append(workers, reminder.New(store, client, options, cfg.Timezone, cfg.Telegram.AllowedUserIDs, logger))
 		}
 	}
-	if err := app.New(cfg, logger, workers...).Run(ctx); err != nil {
+	appOptions := app.Options{
+		Timezone:          cfg.Timezone,
+		HeartbeatInterval: cfg.HeartbeatInterval,
+		ShutdownTimeout:   cfg.ShutdownTimeout,
+	}
+	if err := app.New(appOptions, logger, workers...).Run(ctx); err != nil {
 		logger.Error("agent failed", "error", err)
 		return 1
 	}

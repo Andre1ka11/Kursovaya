@@ -1,5 +1,5 @@
-// Package service contains application behavior independent of Telegram.
-package service
+// Package dialog translates Telegram commands and callbacks into application operations.
+package dialog
 
 import (
 	"context"
@@ -10,15 +10,8 @@ import (
 	"time"
 
 	"study-agent/internal/domain"
+	"study-agent/internal/usecase"
 )
-
-type TaskRepository interface {
-	CreateTask(context.Context, domain.Task) (domain.Task, error)
-	Task(context.Context, int64, int64) (domain.Task, error)
-	FindTasks(context.Context, int64, domain.TaskFilter) ([]domain.Task, error)
-	CompleteTask(context.Context, int64, int64) (domain.Task, error)
-	DeleteTask(context.Context, int64, int64) error
-}
 
 type Request struct {
 	UserID             int64
@@ -31,7 +24,7 @@ type Response struct {
 }
 
 type Commands struct {
-	repo     TaskRepository
+	tasks    *usecase.Tasks
 	calendar CalendarSync
 	zone     *time.Location
 	now      func() time.Time
@@ -39,11 +32,11 @@ type Commands struct {
 	drafts   map[int64]draft
 }
 
-func NewCommands(repo TaskRepository, zone *time.Location) *Commands {
+func NewCommands(tasks *usecase.Tasks, calendar CalendarSync, zone *time.Location) *Commands {
 	if zone == nil {
 		zone = time.UTC
 	}
-	return &Commands{repo: repo, zone: zone, now: time.Now, drafts: make(map[int64]draft)}
+	return &Commands{tasks: tasks, calendar: calendar, zone: zone, now: time.Now, drafts: make(map[int64]draft)}
 }
 
 func (*Commands) Start() string {
@@ -74,7 +67,7 @@ func (c *Commands) Handle(ctx context.Context, r Request) (Response, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if r.CallbackData != "" {
-		if c.repo == nil {
+		if c.tasks == nil {
 			return say("Задачи временно недоступны."), nil
 		}
 		return c.callback(ctx, r)
@@ -102,7 +95,7 @@ func (c *Commands) Handle(ctx context.Context, r Request) (Response, error) {
 	}
 	switch command {
 	case "/add", "/tasks", "/today", "/week", "/done", "/delete", "/deadline":
-		if c.repo == nil {
+		if c.tasks == nil {
 			return say("Задачи временно недоступны."), nil
 		}
 	default:
@@ -135,7 +128,7 @@ func say(text string) Response { return Response{Text: text} }
 
 func (c *Commands) taskAction(ctx context.Context, owner int64, action string, id int64, v taskView) (Response, error) {
 	if action == "confirm" {
-		if err := c.repo.DeleteTask(ctx, owner, id); err != nil {
+		if err := c.tasks.Delete(ctx, owner, id); err != nil {
 			return taskError(err)
 		}
 		out, err := c.list(ctx, owner, v)
@@ -145,9 +138,9 @@ func (c *Commands) taskAction(ctx context.Context, owner int64, action string, i
 	var task domain.Task
 	var err error
 	if action == "done" {
-		task, err = c.repo.CompleteTask(ctx, owner, id)
+		task, err = c.tasks.Complete(ctx, owner, id)
 	} else {
-		task, err = c.repo.Task(ctx, owner, id)
+		task, err = c.tasks.Get(ctx, owner, id)
 	}
 	if err != nil {
 		return taskError(err)
@@ -171,13 +164,6 @@ func taskError(err error) (Response, error) {
 	return Response{}, err
 }
 
-type reminderSnoozer interface {
-	SnoozeReminder(context.Context, int64, int64, time.Time) (domain.Reminder, error)
-}
-type deadlineEditor interface {
-	SetTaskDeadline(context.Context, int64, int64, *time.Time) (domain.Task, error)
-}
-
 func (c *Commands) changeDeadline(ctx context.Context, owner int64, args []string) (Response, error) {
 	if len(args) < 2 || len(args) > 3 {
 		return say("Формат: /deadline ID ДД.ММ.ГГГГ [ЧЧ:ММ] или /deadline ID -"), nil
@@ -190,11 +176,7 @@ func (c *Commands) changeDeadline(ctx context.Context, owner int64, args []strin
 	if err != nil {
 		return say("Не удалось распознать срок. Формат: ДД.ММ.ГГГГ [ЧЧ:ММ] или -"), nil
 	}
-	editor, ok := c.repo.(deadlineEditor)
-	if !ok {
-		return say("Изменение срока временно недоступно."), nil
-	}
-	task, err := editor.SetTaskDeadline(ctx, owner, id, due)
+	task, err := c.tasks.ChangeDeadline(ctx, owner, id, due)
 	if err != nil {
 		return taskError(err)
 	}
@@ -204,11 +186,10 @@ func (c *Commands) changeDeadline(ctx context.Context, owner int64, args []strin
 }
 
 func (c *Commands) snooze(ctx context.Context, owner, id int64) (Response, error) {
-	repo, ok := c.repo.(reminderSnoozer)
-	if !ok {
+	r, err := c.tasks.Snooze(ctx, owner, id, c.now())
+	if errors.Is(err, usecase.ErrSnoozeUnavailable) {
 		return say("Откладывание напоминаний временно недоступно."), nil
 	}
-	r, err := repo.SnoozeReminder(ctx, owner, id, c.now())
 	if errors.Is(err, domain.ErrNotFound) {
 		return say("Напоминание недоступно: задача завершена, удалена или её срок изменился."), nil
 	}

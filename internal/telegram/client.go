@@ -15,13 +15,13 @@ import (
 	"github.com/go-telegram/bot/models"
 
 	"study-agent/internal/config"
-	"study-agent/internal/service"
+	"study-agent/internal/telegram/dialog"
 )
 
 const requestTimeout = 10 * time.Second
 
 type CommandService interface {
-	Handle(context.Context, service.Request) (service.Response, error)
+	Handle(context.Context, dialog.Request) (dialog.Response, error)
 }
 
 type Client struct {
@@ -158,7 +158,7 @@ func (c *Client) handle(ctx context.Context, b *tgbot.Bot, update *models.Update
 			text = command + strings.TrimPrefix(text, fields[0])
 		}
 	}
-	c.dispatch(ctx, b, m.Chat.ID, 0, service.Request{UserID: m.From.ID, Text: text})
+	c.dispatch(ctx, b, m.Chat.ID, 0, dialog.Request{UserID: m.From.ID, Text: text})
 }
 
 func (c *Client) handleCallback(ctx context.Context, b *tgbot.Bot, q *models.CallbackQuery) {
@@ -174,7 +174,7 @@ func (c *Client) handleCallback(ctx context.Context, b *tgbot.Bot, q *models.Cal
 	if !c.answerCallback(ctx, b, q.ID, "") {
 		return
 	}
-	c.dispatch(ctx, b, m.Chat.ID, m.ID, service.Request{UserID: q.From.ID, CallbackData: q.Data})
+	c.dispatch(ctx, b, m.Chat.ID, m.ID, dialog.Request{UserID: q.From.ID, CallbackData: q.Data})
 }
 
 func (c *Client) answerCallback(ctx context.Context, b *tgbot.Bot, id, text string) bool {
@@ -188,7 +188,7 @@ func (c *Client) answerCallback(ctx context.Context, b *tgbot.Bot, id, text stri
 	return true
 }
 
-func (c *Client) dispatch(ctx context.Context, b *tgbot.Bot, chatID int64, messageID int, r service.Request) {
+func (c *Client) dispatch(ctx context.Context, b *tgbot.Bot, chatID int64, messageID int, r dialog.Request) {
 	started := time.Now()
 	logger := c.logger.With("user_id", r.UserID, "action", logAction(r))
 	logger.Info("telegram message received")
@@ -200,7 +200,7 @@ func (c *Client) dispatch(ctx context.Context, b *tgbot.Bot, chatID int64, messa
 		}
 		logger.Warn("task command failed")
 		result = "service_error"
-		out = service.Response{Text: "Не удалось выполнить действие. Попробуй ещё раз. Незавершённое добавление можно отменить: /cancel"}
+		out = dialog.Response{Text: "Не удалось выполнить действие. Попробуй ещё раз. Незавершённое добавление можно отменить: /cancel"}
 	}
 	if c.respond(ctx, b, chatID, messageID, out) {
 		logger.Info("telegram reply sent", "result", result, "duration_ms", time.Since(started).Milliseconds())
@@ -210,7 +210,7 @@ func (c *Client) dispatch(ctx context.Context, b *tgbot.Bot, chatID int64, messa
 }
 
 // Action labels are fixed: command arguments, callback payloads and task text stay out of logs.
-func logAction(r service.Request) string {
+func logAction(r dialog.Request) string {
 	if r.CallbackData != "" {
 		action, _, _ := strings.Cut(r.CallbackData, ":")
 		switch action {
@@ -233,7 +233,7 @@ func logAction(r service.Request) string {
 	return "text"
 }
 
-func (c *Client) respond(ctx context.Context, b *tgbot.Bot, chatID int64, messageID int, out service.Response) bool {
+func (c *Client) respond(ctx context.Context, b *tgbot.Bot, chatID int64, messageID int, out dialog.Response) bool {
 	keyboard := models.InlineKeyboardMarkup{InlineKeyboard: make([][]models.InlineKeyboardButton, 0, len(out.Buttons))}
 	for _, row := range out.Buttons {
 		buttons := make([]models.InlineKeyboardButton, 0, len(row))

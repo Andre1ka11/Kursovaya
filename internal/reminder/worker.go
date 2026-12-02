@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"time"
 
-	"study-agent/internal/config"
 	"study-agent/internal/domain"
 )
 
@@ -23,27 +22,32 @@ type Sender interface {
 	SendReminder(context.Context, domain.ReminderDelivery, *time.Location) error
 }
 
-type Worker struct {
-	repo   Repository
-	sender Sender
-	cfg    config.Reminders
-	zone   *time.Location
-	owners []int64
-	logger *slog.Logger
-	now    func() time.Time
+type Options struct {
+	PollInterval         time.Duration
+	QuietStart, QuietEnd int
 }
 
-func New(repo Repository, sender Sender, cfg config.Reminders, zone *time.Location, owners []int64, logger *slog.Logger) *Worker {
-	return &Worker{repo: repo, sender: sender, cfg: cfg, zone: zone, owners: append([]int64(nil), owners...), logger: logger, now: time.Now}
+type Worker struct {
+	repo    Repository
+	sender  Sender
+	options Options
+	zone    *time.Location
+	owners  []int64
+	logger  *slog.Logger
+	now     func() time.Time
+}
+
+func New(repo Repository, sender Sender, options Options, zone *time.Location, owners []int64, logger *slog.Logger) *Worker {
+	return &Worker{repo: repo, sender: sender, options: options, zone: zone, owners: append([]int64(nil), owners...), logger: logger, now: time.Now}
 }
 
 func (w *Worker) Run(ctx context.Context) error {
-	if w.cfg.PollInterval <= 0 || w.zone == nil || len(w.owners) == 0 {
+	if w.options.PollInterval <= 0 || w.zone == nil || len(w.owners) == 0 {
 		return errors.New("invalid reminder worker configuration")
 	}
-	w.logger.Info("reminder scheduler started", "poll_interval", w.cfg.PollInterval, "timezone", w.zone.String(), "quiet_hours_enabled", w.cfg.QuietStart != w.cfg.QuietEnd)
+	w.logger.Info("reminder scheduler started", "poll_interval", w.options.PollInterval, "timezone", w.zone.String(), "quiet_hours_enabled", w.options.QuietStart != w.options.QuietEnd)
 	defer w.logger.Info("reminder scheduler stopped")
-	ticker := time.NewTicker(w.cfg.PollInterval)
+	ticker := time.NewTicker(w.options.PollInterval)
 	defer ticker.Stop()
 	for {
 		if err := w.Tick(ctx); err != nil && ctx.Err() == nil {
@@ -64,7 +68,7 @@ func (w *Worker) Tick(ctx context.Context) error {
 	}
 	for range 20 {
 		now := w.now()
-		if _, quiet := QuietUntil(now, w.zone, w.cfg.QuietStart, w.cfg.QuietEnd); quiet {
+		if _, quiet := QuietUntil(now, w.zone, w.options.QuietStart, w.options.QuietEnd); quiet {
 			return nil
 		}
 		d, err := w.repo.ClaimReminder(ctx, now, w.owners)
@@ -92,7 +96,7 @@ func (w *Worker) deliver(ctx context.Context, d domain.ReminderDelivery) error {
 	}
 	result := domain.DeliveryResult{Outcome: "canceled"}
 	if active {
-		if until, quiet := QuietUntil(now, w.zone, w.cfg.QuietStart, w.cfg.QuietEnd); quiet {
+		if until, quiet := QuietUntil(now, w.zone, w.options.QuietStart, w.options.QuietEnd); quiet {
 			return w.repo.DeferReminder(ctx, d, until, now)
 		}
 		if d.Reminder.Attempts > 5 {
