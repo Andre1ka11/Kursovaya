@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+
 	"study-agent/internal/domain"
 )
 
@@ -44,4 +45,30 @@ func (s *Store) SyncState(ctx context.Context, ownerID int64, source, sourceID s
 WHERE owner_id=$1 AND source=$2 AND source_id=$3`, ownerID, source, sourceID).
 		Scan(&state.OwnerID, &state.Source, &state.SourceID, &state.Cursor, &state.SyncedAt)
 	return state, dbError(err)
+}
+
+func (s *Store) SaveChatPage(ctx context.Context, previous string, state domain.SyncState, messages []domain.Message) error {
+	return s.WithinTx(ctx, func(tx *Store) error {
+		query := `INSERT INTO study_agent.sync_state (owner_id,source,source_id,cursor)
+VALUES ($1,$2,$3,$4) ON CONFLICT (owner_id,source,source_id) DO NOTHING`
+		args := []any{state.OwnerID, state.Source, state.SourceID, state.Cursor}
+		if previous != "" {
+			query = `UPDATE study_agent.sync_state SET cursor=$4,synced_at=now()
+WHERE owner_id=$1 AND source=$2 AND source_id=$3 AND cursor=$5`
+			args = append(args, previous)
+		}
+		tag, err := tx.db.Exec(ctx, query, args...)
+		if err != nil {
+			return dbError(err)
+		}
+		if tag.RowsAffected() != 1 {
+			return domain.ErrConflict
+		}
+		for _, message := range messages {
+			if _, err := tx.SaveMessage(ctx, message); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

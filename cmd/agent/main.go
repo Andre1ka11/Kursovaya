@@ -16,6 +16,7 @@ import (
 	"study-agent/internal/schedule"
 	"study-agent/internal/storage/postgres"
 	"study-agent/internal/telegram"
+	"study-agent/internal/telegram/chat"
 	"study-agent/internal/telegram/dialog"
 	"study-agent/internal/usecase"
 )
@@ -29,9 +30,16 @@ func run() (exitCode int) {
 	checkConfig := flag.Bool("check-config", false, "validate configuration and exit")
 	checkDB := flag.Bool("check-db", false, "connect to PostgreSQL and exit without migrations")
 	migrate := flag.Bool("migrate", false, "apply database migrations and exit")
+	chatLogin := flag.Bool("chat-login", false, "authorize a Telegram user and list available groups")
 	flag.Parse()
-	if (*checkConfig && (*checkDB || *migrate)) || (*checkDB && *migrate) {
-		fmt.Fprintln(os.Stderr, "choose only one of -check-config, -check-db and -migrate")
+	modeCount := 0
+	for _, selected := range []bool{*checkConfig, *checkDB, *migrate, *chatLogin} {
+		if selected {
+			modeCount++
+		}
+	}
+	if modeCount > 1 {
+		fmt.Fprintln(os.Stderr, "choose only one of -check-config, -check-db, -migrate and -chat-login")
 		return 1
 	}
 	if flag.NArg() != 0 {
@@ -56,7 +64,15 @@ func run() (exitCode int) {
 
 	if *checkConfig {
 		logger.Info("configuration valid", "config", *configPath, "timezone", cfg.Timezone.String(), "telegram_enabled", cfg.Telegram.Enabled, "database_enabled", cfg.Database.Enabled,
-			"reminders_enabled", cfg.Reminders.Enabled, "quiet_hours_enabled", cfg.Reminders.QuietStart != cfg.Reminders.QuietEnd)
+			"chat_enabled", cfg.Chat.Enabled, "reminders_enabled", cfg.Reminders.Enabled, "quiet_hours_enabled", cfg.Reminders.QuietStart != cfg.Reminders.QuietEnd)
+		return 0
+	}
+
+	if *chatLogin {
+		if err := chat.Login(context.Background(), cfg.Chat, os.Stdin, os.Stdout); err != nil {
+			logger.Error("telegram chat login failed", "error", err)
+			return 1
+		}
 		return 0
 	}
 
@@ -141,6 +157,9 @@ func run() (exitCode int) {
 			}
 			workers = append(workers, reminder.New(store, client, options, cfg.Timezone, cfg.Telegram.AllowedUserIDs, logger))
 		}
+	}
+	if cfg.Chat.Enabled {
+		workers = append(workers, newChatWorker(cfg.Chat, store, logger))
 	}
 	appOptions := app.Options{
 		Timezone:          cfg.Timezone,

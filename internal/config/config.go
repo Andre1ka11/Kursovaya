@@ -28,6 +28,7 @@ type Config struct {
 	Database          Database
 	Reminders         Reminders
 	Schedule          Schedule
+	Chat              Chat
 }
 
 type Schedule struct {
@@ -296,6 +297,10 @@ func load(configPath, envPath string, lookup func(string) (string, bool)) (Confi
 	cfg.Reminders.QuietEnd, err = clockMinutes(raw.Reminders.QuietEnd)
 	if err != nil {
 		return Config{}, errors.New("reminders.quiet_end must use HH:MM")
+	}
+	cfg.Chat, err = loadChat(value, cfg.Telegram.AllowedUserIDs, cfg.Telegram.Enabled, cfg.Database.Enabled)
+	if err != nil {
+		return Config{}, err
 	}
 	return cfg, nil
 }
