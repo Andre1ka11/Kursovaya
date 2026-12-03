@@ -31,15 +31,16 @@ func run() (exitCode int) {
 	checkDB := flag.Bool("check-db", false, "connect to PostgreSQL and exit without migrations")
 	migrate := flag.Bool("migrate", false, "apply database migrations and exit")
 	chatLogin := flag.Bool("chat-login", false, "authorize a Telegram user and list available groups")
+	extract := flag.Bool("extract", false, "preview rule-based task candidates from the configured chat")
 	flag.Parse()
 	modeCount := 0
-	for _, selected := range []bool{*checkConfig, *checkDB, *migrate, *chatLogin} {
+	for _, selected := range []bool{*checkConfig, *checkDB, *migrate, *chatLogin, *extract} {
 		if selected {
 			modeCount++
 		}
 	}
 	if modeCount > 1 {
-		fmt.Fprintln(os.Stderr, "choose only one of -check-config, -check-db, -migrate and -chat-login")
+		fmt.Fprintln(os.Stderr, "choose one mode: -check-config, -check-db, -migrate, -chat-login or -extract")
 		return 1
 	}
 	if flag.NArg() != 0 {
@@ -79,7 +80,7 @@ func run() (exitCode int) {
 	// This context requests shutdown. It is not the timeout for draining workers.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if (*checkDB || *migrate) && !cfg.Database.Enabled {
+	if (*checkDB || *migrate || *extract) && !cfg.Database.Enabled {
 		logger.Error("database is disabled; set AGENT_DATABASE_ENABLED=true")
 		return 1
 	}
@@ -106,6 +107,13 @@ func run() (exitCode int) {
 		logger.Info("database connected")
 		store = db
 		if *checkDB {
+			return 0
+		}
+		if *extract {
+			if err := previewExtraction(ctx, cfg, db, os.Stdout, logger); err != nil {
+				logger.Error("extraction preview failed", "error", err)
+				return 1
+			}
 			return 0
 		}
 		migrationCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
