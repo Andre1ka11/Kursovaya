@@ -11,13 +11,14 @@ import (
 )
 
 type Chat struct {
-	Enabled        bool
-	AppID          int
-	AppHash        string `json:"-" yaml:"-"`
-	SessionFile    string
-	OwnerID, ID    int64
-	InitialHistory time.Duration
-	PollInterval   time.Duration
+	Enabled         bool
+	AnalysisEnabled bool
+	AppID           int
+	AppHash         string `json:"-" yaml:"-"`
+	SessionFile     string
+	OwnerID, ID     int64
+	InitialHistory  time.Duration
+	PollInterval    time.Duration
 }
 
 func (c Chat) ValidateLogin() error {
@@ -35,6 +36,15 @@ func loadChat(value func(string) (string, bool), allowed []int64, botEnabled, da
 			return Chat{}, errors.New("AGENT_CHAT_ENABLED must be true or false")
 		}
 		cfg.Enabled = enabled
+	}
+	if v, ok := value("AGENT_CHAT_ANALYSIS"); ok {
+		switch v {
+		case "off":
+		case "ollama":
+			cfg.AnalysisEnabled = true
+		default:
+			return Chat{}, errors.New("AGENT_CHAT_ANALYSIS must be off or ollama")
+		}
 	}
 	if v, ok := value("AGENT_CHAT_API_ID"); ok && strings.TrimSpace(v) != "" {
 		id, err := strconv.ParseInt(strings.TrimSpace(v), 10, 32)
@@ -83,6 +93,9 @@ func loadChat(value func(string) (string, bool), allowed []int64, botEnabled, da
 			return Chat{}, errors.New("AGENT_CHAT_POLL_INTERVAL must be between 15s and 1h")
 		}
 		cfg.PollInterval = interval
+	}
+	if cfg.AnalysisEnabled && !cfg.Enabled {
+		return Chat{}, errors.New("AGENT_CHAT_ANALYSIS=ollama requires AGENT_CHAT_ENABLED=true")
 	}
 	if cfg.Enabled {
 		if err := cfg.ValidateLogin(); err != nil {

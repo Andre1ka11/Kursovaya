@@ -35,3 +35,39 @@ func TestHistoryPinsThePeerAndPreservesServiceMessageIDs(t *testing.T) {
 		t.Fatalf("unexpected mapped messages: %+v", page)
 	}
 }
+
+type forumHistoryStub struct {
+	request *tg.MessagesGetForumTopicsByIDRequest
+}
+
+func (s *forumHistoryStub) MessagesGetHistory(context.Context, *tg.MessagesGetHistoryRequest) (tg.MessagesMessagesClass, error) {
+	return &tg.MessagesMessages{Messages: []tg.MessageClass{
+		&tg.Message{ID: 42, Date: 12345, Message: "26 упр", ReplyTo: &tg.MessageReplyHeader{ForumTopic: true, ReplyToMsgID: 23}},
+		&tg.Message{ID: 41, Date: 12344, Message: "Ответ", ReplyTo: &tg.MessageReplyHeader{ForumTopic: true, ReplyToMsgID: 40, ReplyToTopID: 23}},
+		&tg.Message{ID: 40, Date: 12343, Message: "Общее", ReplyTo: &tg.MessageReplyHeader{ReplyToMsgID: 39}},
+	}}, nil
+}
+
+func (s *forumHistoryStub) MessagesGetForumTopicsByID(_ context.Context, request *tg.MessagesGetForumTopicsByIDRequest) (*tg.MessagesForumTopics, error) {
+	s.request = request
+	return &tg.MessagesForumTopics{Topics: []tg.ForumTopicClass{
+		&tg.ForumTopic{ID: 23, Title: "Английский"},
+		&tg.ForumTopic{ID: 1, Title: "Общее"},
+	}}, nil
+}
+
+func TestForumHistoryUsesThreadRootAsTheTopic(t *testing.T) {
+	api := &forumHistoryStub{}
+	peer := &tg.InputPeerChannel{ChannelID: 42}
+	source := history{api: api, peer: peer, topics: api, topicTitles: make(map[int]string)}
+	page, err := source.History(t.Context(), 0, 0, 100)
+	if err != nil || len(page) != 3 {
+		t.Fatalf("history: %v, %v", page, err)
+	}
+	if api.request == nil || api.request.Peer != peer || len(api.request.Topics) != 2 {
+		t.Fatalf("unexpected topic lookup: %+v", api.request)
+	}
+	if page[0].TopicID != 23 || page[1].TopicID != 23 || page[0].TopicTitle != "Английский" || page[2].TopicID != 1 || page[2].TopicTitle != "Общее" {
+		t.Fatalf("forum topics did not survive the history adapter: %+v", page)
+	}
+}

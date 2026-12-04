@@ -94,21 +94,12 @@ func (c *Commands) list(ctx context.Context, owner int64, v taskView) (Response,
 	if v.mode != "all" {
 		f.Status = domain.TaskStatus(v.mode)
 	}
-	heading := "Незавершённые задачи"
-	if v.mode == "done" {
-		heading = "Выполненные задачи"
-	}
-	if v.mode == "all" {
-		heading = "Все задачи"
-	}
 	if v.kind == "today" || v.kind == "week" {
 		now := c.now().In(c.zone)
 		from := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, c.zone)
 		days := 1
-		heading = "Задачи на сегодня"
 		if v.kind == "week" {
 			days = 7
-			heading = "Задачи на ближайшие 7 дней"
 		}
 		before := from.AddDate(0, 0, days)
 		f.DueFrom = &from
@@ -123,17 +114,17 @@ func (c *Commands) list(ctx context.Context, owner int64, v taskView) (Response,
 	if hasNext {
 		tasks = tasks[:pageSize]
 	}
-	out := say(fmt.Sprintf("%s · страница %d\nЧасовой пояс: %s", heading, v.page+1, c.zone))
-	if len(tasks) == 0 {
-		out.Text += "\n\nЗадач нет. Добавить: /add"
+	var out Response
+	titles := make([]string, 0, len(tasks))
+	for i, task := range tasks {
+		number := f.Offset + i + 1
+		title := short(strings.Join(strings.Fields(task.Title), " "), 160)
+		titles = append(titles, fmt.Sprintf("#%d %s", number, title))
+		out.Buttons = append(out.Buttons, []Button{{Text: fmt.Sprintf("Открыть #%d", number), Data: taskData("task", task.ID, v)}})
 	}
-	for _, task := range tasks {
-		status := "○"
-		if task.Status == domain.TaskDone {
-			status = "✓"
-		}
-		out.Text += fmt.Sprintf("\n\n%s #%d %s\nСрок: %s", status, task.ID, short(task.Title, 160), c.dueLabel(task))
-		out.Buttons = append(out.Buttons, []Button{{Text: fmt.Sprintf("Открыть #%d", task.ID), Data: taskData("task", task.ID, v)}})
+	out.Text = strings.Join(titles, "\n")
+	if len(tasks) == 0 {
+		out.Text = "Задач нет. Добавить: /add"
 	}
 	if agenda.IncludesLessons {
 		moreLessons := c.appendLessons(&out, agenda.Lessons)
@@ -161,7 +152,7 @@ func (c *Commands) card(task domain.Task, v taskView) Response {
 	if task.Status == domain.TaskDone {
 		status = "Выполнена"
 	}
-	out := say(fmt.Sprintf("Задача #%d\n%s\n\nСтатус: %s\nСрок: %s", task.ID, short(task.Title, 200), status, c.dueLabel(task)))
+	out := say(fmt.Sprintf("%s\n\nСтатус: %s\nСрок: %s", short(task.Title, 200), status, c.dueLabel(task)))
 	if task.Subject != "" {
 		out.Text += "\nПредмет: " + short(task.Subject, 100)
 	}
@@ -171,6 +162,7 @@ func (c *Commands) card(task domain.Task, v taskView) Response {
 	if task.DueAt != nil {
 		out.Text += "\n\nЧасовой пояс: " + c.zone.String()
 	}
+	out.Text += fmt.Sprintf("\n\nID для команд: %d", task.ID)
 	var actions []Button
 	if task.Status != domain.TaskDone {
 		actions = append(actions, Button{Text: "✅ Выполнено", Data: taskData("done", task.ID, v)})
@@ -182,7 +174,7 @@ func (c *Commands) card(task domain.Task, v taskView) Response {
 
 func (c *Commands) dueLabel(task domain.Task) string {
 	if task.DueAt == nil {
-		return "без срока"
+		return "не указан"
 	}
 	text := task.DueAt.In(c.zone).Format("02.01.2006 15:04")
 	if task.Status == domain.TaskTodo && task.DueAt.Before(c.now()) {

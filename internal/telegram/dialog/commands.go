@@ -132,7 +132,7 @@ func (c *Commands) taskAction(ctx context.Context, owner int64, action string, i
 			return taskError(err)
 		}
 		out, err := c.list(ctx, owner, v)
-		out.Text = "Задача #" + strconv.FormatInt(id, 10) + " удалена.\n\n" + out.Text
+		out.Text = "Задача удалена.\n\n" + out.Text
 		return out, err
 	}
 	var task domain.Task
@@ -146,7 +146,7 @@ func (c *Commands) taskAction(ctx context.Context, owner int64, action string, i
 		return taskError(err)
 	}
 	if action == "delete" {
-		return Response{Text: "Удалить задачу #" + strconv.FormatInt(id, 10) + " «" + short(task.Title, 200) + "»?", Buttons: [][]Button{{
+		return Response{Text: "Удалить задачу «" + short(task.Title, 200) + "»?", Buttons: [][]Button{{
 			{Text: "Да, удалить", Data: taskData("confirm", id, v)}, {Text: "Отмена", Data: taskData("task", id, v)},
 		}}}, nil
 	}

@@ -218,30 +218,46 @@ func TestCancelExpiryAndOptionalFields(t *testing.T) {
 
 func TestListNavigationCompletionAndDeletion(t *testing.T) {
 	repo := newMemoryTasks()
+	repo.next = 186
 	c := NewCommands(usecase.NewTasks(repo, nil, nil), nil, time.UTC)
 	for i := 1; i <= 6; i++ {
-		_, _ = repo.CreateTask(context.Background(), domain.Task{OwnerID: 42, Title: fmt.Sprintf("Task %d", i)})
+		if i == 2 {
+			repo.next += 3
+		}
+		_, _ = repo.CreateTask(context.Background(), domain.Task{OwnerID: 42, Title: fmt.Sprintf("Task %d", i), Subject: "Базы данных", Description: "Проверить запросы"})
 	}
 	out := textRequest(t, c, 42, "/tasks")
+	if out.Text != "#1 Task 1\n#2 Task 2\n#3 Task 3\n#4 Task 4\n#5 Task 5" {
+		t.Fatalf("list should show row numbers and task titles: %q", out.Text)
+	}
 	if len(out.Buttons) != 6 || out.Buttons[5][0].Data != "list:tasks:todo:1" {
 		t.Fatalf("next-page button missing: %+v", out.Buttons)
 	}
+	if out.Buttons[0][0] != (Button{Text: "Открыть #1", Data: "task:187:tasks:todo:0"}) ||
+		out.Buttons[1][0] != (Button{Text: "Открыть #2", Data: "task:191:tasks:todo:0"}) {
+		t.Fatalf("row numbers must target the original task IDs: %+v", out.Buttons)
+	}
 	out = buttonRequest(t, c, 42, out.Buttons[5][0].Data)
-	if !strings.Contains(out.Text, "страница 2") || !strings.Contains(out.Text, "Task 6") || len(out.Buttons) != 2 {
+	if out.Text != "#6 Task 6" || len(out.Buttons) != 2 || out.Buttons[0][0].Text != "Открыть #6" || out.Buttons[1][0].Data != "list:tasks:todo:0" {
 		t.Fatal("page 2 incorrect")
 	}
 	out = buttonRequest(t, c, 42, out.Buttons[0][0].Data)
-	if !strings.Contains(out.Text, "Задача #6") || out.Buttons[1][0].Data != "list:tasks:todo:1" {
+	for _, detail := range []string{"Task 6", "ID для команд: 195", "Срок: не указан", "Предмет: Базы данных", "Проверить запросы", "Статус: Не выполнена"} {
+		if !strings.Contains(out.Text, detail) {
+			t.Fatalf("task card lost %q: %q", detail, out.Text)
+		}
+	}
+	if out.Buttons[1][0].Data != "list:tasks:todo:1" {
 		t.Fatal("card lost list context")
 	}
 	out = buttonRequest(t, c, 42, out.Buttons[0][0].Data)
-	if repo.tasks[6].Status != domain.TaskDone || strings.Contains(out.Buttons[0][0].Data, "done:") {
+	if repo.tasks[195].Status != domain.TaskDone || strings.Contains(out.Buttons[0][0].Data, "done:") {
 		t.Fatal("task not completed")
 	}
-	if out := textRequest(t, c, 42, "/tasks done"); !strings.Contains(out.Text, "Task 6") {
+	if out := textRequest(t, c, 42, "/tasks done"); out.Text != "#1 Task 6" {
 		t.Fatal("completed task is not visible")
 	}
-	out = textRequest(t, c, 42, "/delete 6")
+	out = textRequest(t, c, 42, "/delete 195")
 	if len(repo.tasks) != 6 {
 		t.Fatal("task deleted without confirmation")
 	}
@@ -253,7 +269,7 @@ func TestListNavigationCompletionAndDeletion(t *testing.T) {
 	if len(repo.tasks) != 5 {
 		t.Fatal("confirmed deletion failed")
 	}
-	if out := buttonRequest(t, c, 42, "done:6:tasks:todo:0"); !strings.Contains(out.Text, "не найдена") {
+	if out := buttonRequest(t, c, 42, "done:195:tasks:todo:0"); !strings.Contains(out.Text, "не найдена") {
 		t.Fatal("stale task not handled")
 	}
 }

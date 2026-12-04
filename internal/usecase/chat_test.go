@@ -155,3 +155,25 @@ func TestChatSyncKeepsInitialTimeWindowAcrossRestart(t *testing.T) {
 		t.Fatalf("incremental pass = %d, %v", count, err)
 	}
 }
+
+func TestChatBackfillDoesNotChangeTheLiveCursor(t *testing.T) {
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	repo := &chatMemory{state: domain.SyncState{Cursor: "120/0/0"}}
+	syncer := NewChatSync(repo, 42, -123, 7*24*time.Hour)
+	syncer.now = func() time.Time { return now }
+	cutoff := now.Add(-7 * 24 * time.Hour)
+	fixture := historyFixture{total: 120, sentAt: func(id int64) time.Time {
+		return cutoff.Add(time.Duration(id-5) * time.Minute)
+	}}
+	var messages []domain.Message
+	count, err := syncer.Backfill(t.Context(), fixture, func(_ context.Context, page []domain.Message) error {
+		messages = append(messages, page...)
+		return nil
+	})
+	if err != nil || count != 116 || len(messages) != 116 || messages[0].MessageID != 120 || messages[115].MessageID != 5 {
+		t.Fatalf("saved %d messages, err=%v", count, err)
+	}
+	if messages[0].OwnerID != 42 || messages[0].ChatID != -123 || repo.state.Cursor != "120/0/0" {
+		t.Fatalf("scope or live synchronization position changed")
+	}
+}

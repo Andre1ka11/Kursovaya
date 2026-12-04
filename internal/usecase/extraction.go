@@ -17,11 +17,13 @@ type MessageReader interface {
 }
 
 type MessageCandidates struct {
-	SourceID  int64                  `json:"source_id"`
-	ChatID    int64                  `json:"chat_id"`
-	MessageID int64                  `json:"message_id"`
-	SentAt    time.Time              `json:"sent_at"`
-	Tasks     []domain.TaskCandidate `json:"tasks"`
+	SourceID   int64                  `json:"source_id"`
+	ChatID     int64                  `json:"chat_id"`
+	MessageID  int64                  `json:"message_id"`
+	TopicID    int64                  `json:"topic_id,omitempty"`
+	TopicTitle string                 `json:"topic_title,omitempty"`
+	SentAt     time.Time              `json:"sent_at"`
+	Tasks      []domain.TaskCandidate `json:"tasks"`
 }
 
 type ExtractionSummary struct {
@@ -58,9 +60,11 @@ func (s *MessageExtraction) Preview(ctx context.Context, owner, chat int64, from
 				return summary, domain.ErrInvalid
 			}
 			afterID = message.ID
-			tasks, err := s.extractor.Extract(ctx, domain.ExtractionInput{
-				OwnerID: owner, Text: message.Text, SentAt: message.SentAt,
-			})
+			input := domain.ExtractionInput{OwnerID: owner, Text: message.Text, SentAt: message.SentAt}
+			if message.TopicID > 1 {
+				input.TopicTitle = message.TopicTitle
+			}
+			tasks, err := s.extractor.Extract(ctx, input)
 			if err != nil {
 				return summary, fmt.Errorf("extract tasks from source %d: %w", message.ID, err)
 			}
@@ -69,7 +73,8 @@ func (s *MessageExtraction) Preview(ctx context.Context, owner, chat int64, from
 				continue
 			}
 			result := MessageCandidates{
-				SourceID: message.ID, ChatID: chat, MessageID: message.MessageID, SentAt: message.SentAt, Tasks: tasks,
+				SourceID: message.ID, ChatID: chat, MessageID: message.MessageID, SentAt: message.SentAt,
+				TopicID: message.TopicID, TopicTitle: message.TopicTitle, Tasks: tasks,
 			}
 			if err := emit(result); err != nil {
 				return summary, err

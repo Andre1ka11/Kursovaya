@@ -38,6 +38,10 @@ var (
 	statementBreak       = regexp.MustCompile(`[.!?]+[ \t]+|[\r\n;]+`)
 	anotherDirective     = regexp.MustCompile(`(?i)(?:,\s*|\s+и\s+)(` + verbs + `)(?:$|` + textEdge + `)`)
 	deadlineContinuation = regexp.MustCompile(`(?i)^(?:дедлайн(?:\s|:)|срок\s+сдачи|(?:до|к)\s+|в\s+\d{1,2}:\d{2})`)
+	shortExercise        = regexp.MustCompile(`(?i)^(?:\d{1,4}\s*(?:упражнение|упр|exercise|ex)\.?|(?:упражнение|упр|exercise|ex)\.?\s*№?\s*\d{1,4})(?:$|[\s,:–—-]+)`)
+	assessmentContext    = wordPattern(`(?:для|к|на)\s+(?:зач[её]т\p{L}*|экзамен\p{L}*|аттестац\p{L}*)`)
+	requiredNotes        = wordPattern(`(?:нужн[ыо]|понадоб(?:ится|ятся)|потребу(?:ется|ются))(?:\s+(?:будет|будут))?\s+конспект\p{L}*`)
+	notesCanceled        = wordPattern(`не\s+(?:нужн[ыо]|понадоб(?:ится|ятся)|потребу(?:ется|ются))|конспект\p{L}*\s+не`)
 	subjectLabel         = regexp.MustCompile(`(?im)^[ \t]*(?:предмет|дисциплина)[ \t]*:[ \t]*([^\r\n;]+)`)
 )
 
@@ -74,11 +78,17 @@ func (r *Rules) Extract(ctx context.Context, input domain.ExtractionInput) ([]do
 		return nil, err
 	}
 	messageSubject := subjectOf(input.Text)
+	topicSubject := subjectOf(input.TopicTitle)
+	if topicSubject == "" {
+		topicSubject = strings.TrimSpace(input.TopicTitle)
+	}
 	var tasks []domain.TaskCandidate
 	for _, statement := range statements(input.Text) {
-		kind := kindOf(statement)
-		if kind == "" || strings.HasSuffix(statement, "?") || personalStatement.MatchString(statement) ||
-			negativeDirective.MatchString(statement) || (!directive.MatchString(statement) && !taskDeadlineLabel.MatchString(statement)) {
+		if strings.HasSuffix(statement, "?") || personalStatement.MatchString(statement) || negativeDirective.MatchString(statement) {
+			continue
+		}
+		kind := assignmentKind(statement)
+		if kind == "" {
 			continue
 		}
 
@@ -86,13 +96,33 @@ func (r *Rules) Extract(ctx context.Context, input domain.ExtractionInput) ([]do
 		if subject == "" {
 			subject = messageSubject
 		}
-		task := domain.TaskCandidate{Title: statement, Kind: kind, Subject: subject, DeadlineStatus: domain.DeadlineMissing}
+		fromTopic := subject == "" && topicSubject != ""
+		if fromTopic {
+			subject = topicSubject
+		}
+		task := domain.TaskCandidate{Title: statement, Kind: kind, Subject: subject, SubjectFromTopic: fromTopic, DeadlineStatus: domain.DeadlineMissing}
 		if err := r.setDeadline(ctx, input, statement, &task); err != nil {
 			return nil, err
 		}
 		tasks = append(tasks, task)
 	}
 	return tasks, nil
+}
+
+func assignmentKind(statement string) string {
+	if kind := kindOf(statement); kind != "" && (directive.MatchString(statement) || taskDeadlineLabel.MatchString(statement)) {
+		return kind
+	}
+	if end := shortExercise.FindStringIndex(statement); end != nil {
+		tail := strings.TrimSpace(statement[end[1]:])
+		if tail == "" || deadlineContinuation.MatchString(tail) {
+			return "homework"
+		}
+	}
+	if assessmentContext.MatchString(statement) && requiredNotes.MatchString(statement) && !notesCanceled.MatchString(statement) {
+		return "assignment"
+	}
+	return ""
 }
 
 func statements(text string) []string {
@@ -123,8 +153,14 @@ func statements(text string) []string {
 	from := 0
 	for _, split := range statementBreak.FindAllStringIndex(text, -1) {
 		boundary := strings.TrimSpace(text[split[0]:split[1]])
-		if boundary == "." && strings.HasSuffix(strings.ToLower(text[from:split[0]]), "след") {
-			continue
+		if boundary == "." {
+			words := strings.Fields(strings.ToLower(text[from:split[0]]))
+			if len(words) > 0 {
+				switch words[len(words)-1] {
+				case "след", "упр", "ex":
+					continue
+				}
+			}
 		}
 		splitDirectives(text[from:split[0]] + boundary)
 		from = split[1]

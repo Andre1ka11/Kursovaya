@@ -75,6 +75,39 @@ func (r *Rules) setDeadline(ctx context.Context, input domain.ExtractionInput, s
 	if len(hints) == 0 {
 		return nil
 	}
+	if err := r.resolveHints(ctx, input, task, hints); err != nil {
+		return err
+	}
+	if task.DeadlineStatus == domain.DeadlineResolved {
+		if title := titleWithoutHints(statement, hints); title != "" {
+			task.Title = title
+		}
+	}
+	return nil
+}
+
+// NormalizeDeadline uses the same calendar rules for a phrase quoted by another extractor.
+func (r *Rules) NormalizeDeadline(ctx context.Context, input domain.ExtractionInput, task *domain.TaskCandidate) error {
+	task.DueAt = nil
+	phrase := strings.TrimSpace(task.DeadlineText)
+	task.DeadlineText = phrase
+	if phrase == "" {
+		task.DeadlineStatus = domain.DeadlineMissing
+		return nil
+	}
+	hints := deadlineHints(phrase)
+	if len(hints) == 0 {
+		task.DeadlineStatus = domain.DeadlineAmbiguous
+		return nil
+	}
+	if err := r.resolveHints(ctx, input, task, hints); err != nil {
+		return err
+	}
+	task.DeadlineText = phrase
+	return nil
+}
+
+func (r *Rules) resolveHints(ctx context.Context, input domain.ExtractionInput, task *domain.TaskCandidate, hints []dateHint) error {
 	var due time.Time
 	texts := make([]string, 0, len(hints))
 	ambiguous := false
@@ -96,9 +129,6 @@ func (r *Rules) setDeadline(ctx context.Context, input domain.ExtractionInput, s
 	}
 	task.DueAt = &due
 	task.DeadlineStatus = domain.DeadlineResolved
-	if title := titleWithoutHints(statement, hints); title != "" {
-		task.Title = title
-	}
 	return nil
 }
 

@@ -93,6 +93,31 @@ func (s *ChatSync) Sync(ctx context.Context, source ChatHistory) (int, error) {
 	return saved, nil
 }
 
+// Backfill revisits a time window without advancing the incremental synchronization cursor.
+func (s *ChatSync) Backfill(ctx context.Context, source ChatHistory, save func(context.Context, []domain.Message) error) (int, error) {
+	since := max(1, s.now().Add(-s.initialHistory).Unix())
+	var before int64
+	var count int
+	for {
+		page, err := s.page(ctx, source, chatCursor{before: before}, chatPageSize)
+		if err != nil || len(page) == 0 {
+			return count, err
+		}
+		before = page[len(page)-1].MessageID
+		page, finished := initialHistoryPage(page, since)
+		messages := s.textMessages(page)
+		if len(messages) != 0 {
+			if err := save(ctx, messages); err != nil {
+				return count, err
+			}
+			count += len(messages)
+		}
+		if finished {
+			return count, nil
+		}
+	}
+}
+
 func initialHistoryPage(messages []domain.Message, since int64) ([]domain.Message, bool) {
 	if since == 0 {
 		return messages, false
@@ -124,7 +149,7 @@ func (s *ChatSync) page(ctx context.Context, source ChatHistory, cursor chatCurs
 	return page, nil
 }
 
-func (s *ChatSync) save(ctx context.Context, previous string, cursor chatCursor, page []domain.Message) (int, error) {
+func (s *ChatSync) textMessages(page []domain.Message) []domain.Message {
 	messages := make([]domain.Message, 0, len(page))
 	for _, message := range page {
 		if strings.TrimSpace(message.Text) != "" && !message.SentAt.IsZero() {
@@ -132,6 +157,11 @@ func (s *ChatSync) save(ctx context.Context, previous string, cursor chatCursor,
 			messages = append(messages, message)
 		}
 	}
+	return messages
+}
+
+func (s *ChatSync) save(ctx context.Context, previous string, cursor chatCursor, page []domain.Message) (int, error) {
+	messages := s.textMessages(page)
 	state := domain.SyncState{
 		OwnerID:  s.ownerID,
 		Source:   chatStateSource,

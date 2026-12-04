@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 	"sync"
@@ -52,7 +53,7 @@ func TestPostgresIntegration(t *testing.T) {
 		t.Cleanup(func() {
 			cleanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			for _, table := range []string{"tasks", "messages", "lessons", "sync_state"} {
+			for _, table := range []string{"task_imports", "tasks", "messages", "lessons", "sync_state"} {
 				if _, err := s.db.Exec(cleanCtx, "DELETE FROM study_agent."+table+" WHERE owner_id=$1", owner); err != nil {
 					t.Error(dbError(err))
 				}
@@ -60,6 +61,10 @@ func TestPostgresIntegration(t *testing.T) {
 		})
 		return owner
 	}
+
+	t.Run("ImportedTasks", func(t *testing.T) {
+		checkImportedTasks(t, ctx, s, newOwner(t))
+	})
 
 	t.Run("DeadlineBoundsAndPagination", func(t *testing.T) {
 		owner := newOwner(t)
@@ -237,9 +242,13 @@ func TestPostgresIntegration(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		paths, err := fs.Glob(migrations, "migrations/*.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
 		var count int
-		if err := s.db.QueryRow(ctx, "SELECT count(*) FROM study_agent.schema_migrations").Scan(&count); err != nil || count != 2 {
-			t.Fatalf("expected two migrations, count=%d err=%v", count, dbError(err))
+		if err := s.db.QueryRow(ctx, "SELECT count(*) FROM study_agent.schema_migrations").Scan(&count); err != nil || count != len(paths) {
+			t.Fatalf("expected %d migrations, count=%d err=%v", len(paths), count, dbError(err))
 		}
 	})
 
@@ -328,7 +337,7 @@ func TestPostgresIntegration(t *testing.T) {
 	t.Run("SourceUpsertsAndAtomicCommit", func(t *testing.T) {
 		owner := newOwner(t)
 		now := time.Now().UTC().Truncate(time.Microsecond)
-		message := domain.Message{OwnerID: owner, ChatID: -100, MessageID: 1, Text: "Задание", SentAt: now}
+		message := domain.Message{OwnerID: owner, ChatID: -100, MessageID: 1, Text: "Задание", SentAt: now, TopicID: 23, TopicTitle: "Английский"}
 		lesson := domain.Lesson{OwnerID: owner, Source: "ical", SourceID: "event/occurrence", Title: "Занятие", StartsAt: now, EndsAt: now.Add(time.Hour)}
 		var messageID, lessonID int64
 		err := s.WithinTx(ctx, func(tx *Store) error {
@@ -356,8 +365,17 @@ func TestPostgresIntegration(t *testing.T) {
 		}
 		message.Text = "Исправленное задание"
 		updated, err := s.SaveMessage(ctx, message)
-		if err != nil || updated.ID != messageID || updated.Text != message.Text {
-			t.Fatalf("message was duplicated: %v", err)
+		if err != nil || updated.ID != messageID || updated.Text != message.Text ||
+			updated.TopicID != 23 || updated.TopicTitle != "Английский" || !updated.SentAt.Equal(now) {
+			t.Fatalf("message metadata was not preserved: %+v, %v", updated, err)
+		}
+		message.TopicID, message.TopicTitle = 0, ""
+		if err := s.SaveMessages(ctx, []domain.Message{message}); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := s.ListMessagesForExtraction(ctx, owner, message.ChatID, 0, now, now.Add(time.Second), 10)
+		if err != nil || len(saved) != 1 || saved[0].TopicID != 23 || saved[0].TopicTitle != "Английский" {
+			t.Fatalf("topic missing from extraction history: %+v, %v", saved, err)
 		}
 		lesson.Title = "Перенесённое занятие"
 		updatedLesson, err := s.SaveLesson(ctx, lesson)

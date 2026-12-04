@@ -47,27 +47,17 @@ func (w *Worker) Run(ctx context.Context) error {
 func (w *Worker) connected(ctx context.Context, client *telegram.Client) error {
 	setupCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	status, err := client.Auth().Status(setupCtx)
-	if err != nil {
-		return err
-	}
-	if !status.Authorized {
-		return errUnauthorized
-	}
-	if status.User == nil || status.User.Bot || status.User.ID != w.cfg.OwnerID {
-		return errWrongAccount
-	}
-	peer, err := findGroup(setupCtx, client.API(), w.cfg.ID)
+	source, err := authorizedHistory(setupCtx, client, w.cfg)
 	if err != nil {
 		return err
 	}
 	cancel()
 
-	source := history{api: client.API(), peer: peer}
 	w.logger.Info("telegram chat import started", "chat_id", w.cfg.ID, "poll_interval", w.cfg.PollInterval)
 	defer w.logger.Info("telegram chat import stopped")
 	for ctx.Err() == nil {
 		pollCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		clear(source.topicTitles)
 		count, err := w.syncer.Sync(pollCtx, source)
 		cancel()
 		if ctx.Err() != nil {

@@ -33,6 +33,8 @@ type Lesson struct {
 
 type Message struct {
 	ID, OwnerID, ChatID, MessageID int64
+	TopicID                        int64
+	TopicTitle                     string
 	Text                           string
 	SentAt                         time.Time
 }

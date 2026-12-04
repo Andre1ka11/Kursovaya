@@ -29,6 +29,7 @@ type Config struct {
 	Reminders         Reminders
 	Schedule          Schedule
 	Chat              Chat
+	Ollama            Ollama
 }
 
 type Schedule struct {
@@ -299,6 +300,10 @@ func load(configPath, envPath string, lookup func(string) (string, bool)) (Confi
 		return Config{}, errors.New("reminders.quiet_end must use HH:MM")
 	}
 	cfg.Chat, err = loadChat(value, cfg.Telegram.AllowedUserIDs, cfg.Telegram.Enabled, cfg.Database.Enabled)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Ollama, err = loadOllama(value)
 	if err != nil {
 		return Config{}, err
 	}

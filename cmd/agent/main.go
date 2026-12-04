@@ -30,17 +30,34 @@ func run() (exitCode int) {
 	checkConfig := flag.Bool("check-config", false, "validate configuration and exit")
 	checkDB := flag.Bool("check-db", false, "connect to PostgreSQL and exit without migrations")
 	migrate := flag.Bool("migrate", false, "apply database migrations and exit")
+	chatBackfill := flag.Bool("chat-backfill", false, "refresh saved history and forum topics for the configured chat")
 	chatLogin := flag.Bool("chat-login", false, "authorize a Telegram user and list available groups")
 	extract := flag.Bool("extract", false, "preview rule-based task candidates from the configured chat")
+	applyExtracted := flag.Bool("apply-extracted", false, "save rule-based task candidates from the configured chat")
+	extractText := flag.String("extract-text", "", "preview task candidates from a supplied message")
+	extractMode := flag.String("extract-mode", "ollama", "extraction mode: ollama or rules")
 	flag.Parse()
+	var readText, modeSpecified bool
+	flag.Visit(func(f *flag.Flag) {
+		readText = readText || f.Name == "extract-text"
+		modeSpecified = modeSpecified || f.Name == "extract-mode"
+	})
+	if modeSpecified && !readText && !*applyExtracted {
+		fmt.Fprintln(os.Stderr, "-extract-mode requires -extract-text or -apply-extracted")
+		return 1
+	}
+	if modeSpecified && *extractMode != "ollama" && *extractMode != "rules" {
+		fmt.Fprintln(os.Stderr, "-extract-mode must be ollama or rules")
+		return 1
+	}
 	modeCount := 0
-	for _, selected := range []bool{*checkConfig, *checkDB, *migrate, *chatLogin, *extract} {
+	for _, selected := range []bool{*checkConfig, *checkDB, *migrate, *chatLogin, *extract, *chatBackfill || *applyExtracted, readText} {
 		if selected {
 			modeCount++
 		}
 	}
 	if modeCount > 1 {
-		fmt.Fprintln(os.Stderr, "choose one mode: -check-config, -check-db, -migrate, -chat-login or -extract")
+		fmt.Fprintln(os.Stderr, "choose one mode (only -chat-backfill and -apply-extracted can be combined)")
 		return 1
 	}
 	if flag.NArg() != 0 {
@@ -65,7 +82,7 @@ func run() (exitCode int) {
 
 	if *checkConfig {
 		logger.Info("configuration valid", "config", *configPath, "timezone", cfg.Timezone.String(), "telegram_enabled", cfg.Telegram.Enabled, "database_enabled", cfg.Database.Enabled,
-			"chat_enabled", cfg.Chat.Enabled, "reminders_enabled", cfg.Reminders.Enabled, "quiet_hours_enabled", cfg.Reminders.QuietStart != cfg.Reminders.QuietEnd)
+			"chat_enabled", cfg.Chat.Enabled, "chat_analysis_enabled", cfg.Chat.AnalysisEnabled, "reminders_enabled", cfg.Reminders.Enabled, "quiet_hours_enabled", cfg.Reminders.QuietStart != cfg.Reminders.QuietEnd)
 		return 0
 	}
 
@@ -80,8 +97,24 @@ func run() (exitCode int) {
 	// This context requests shutdown. It is not the timeout for draining workers.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if (*checkDB || *migrate || *extract) && !cfg.Database.Enabled {
+	if readText {
+		if err := previewText(ctx, cfg, *extractMode, *extractText, os.Stdout, logger); err != nil {
+			logger.Error("text extraction preview failed", "error", err)
+			return 1
+		}
+		return 0
+	}
+	if (*checkDB || *migrate || *chatBackfill || *extract || *applyExtracted) && !cfg.Database.Enabled {
 		logger.Error("database is disabled; set AGENT_DATABASE_ENABLED=true")
+		return 1
+	}
+	if *applyExtracted && (cfg.Chat.ID == 0 || cfg.Chat.OwnerID <= 0) {
+		logger.Error("set AGENT_CHAT_ID and configure the chat owner for -apply-extracted")
+		return 1
+	}
+	applyModel := *applyExtracted && modeSpecified && *extractMode == "ollama"
+	if applyModel && !cfg.Chat.AnalysisEnabled {
+		logger.Error("set AGENT_CHAT_ANALYSIS=ollama to enable model analysis for this chat")
 		return 1
 	}
 	var store *postgres.Store
@@ -130,6 +163,26 @@ func run() (exitCode int) {
 		if *migrate {
 			return 0
 		}
+		if *chatBackfill {
+			if err := backfillChat(ctx, cfg, db, logger); err != nil {
+				logger.Error("chat history backfill failed", "error", err)
+				return 1
+			}
+			if !*applyExtracted {
+				return 0
+			}
+		}
+		if *applyExtracted {
+			apply := applyExtraction
+			if applyModel {
+				apply = applyModelExtraction
+			}
+			if err := apply(ctx, cfg, db, logger); err != nil {
+				logger.Error("extracted task import failed", "error", err)
+				return 1
+			}
+			return 0
+		}
 	}
 
 	var workers []app.Worker
@@ -168,6 +221,14 @@ func run() (exitCode int) {
 	}
 	if cfg.Chat.Enabled {
 		workers = append(workers, newChatWorker(cfg.Chat, store, logger))
+	}
+	if cfg.Chat.AnalysisEnabled {
+		worker, err := newChatAnalysisWorker(cfg, store, logger)
+		if err != nil {
+			logger.Error("cannot initialize Telegram chat analysis", "error", err)
+			return 1
+		}
+		workers = append(workers, worker)
 	}
 	appOptions := app.Options{
 		Timezone:          cfg.Timezone,
